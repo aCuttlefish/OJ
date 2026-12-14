@@ -79,7 +79,7 @@ sequenceDiagram
     participant J as judge-worker (Python)
 
     U->>G: POST /api/v1/submissions (JWT + Idempotency-Key)
-    G->>G: 校验JWT + 令牌桶限流 + 注入 X-User-Id
+    G->>G: 校验JWT + 60s计数窗口限流 + 注入 X-User-Id
     G->>P: 转发请求
     P->>R: SETNX oj:idem:{user_id}:{key} (TTL 30s)
     alt 重复提交
