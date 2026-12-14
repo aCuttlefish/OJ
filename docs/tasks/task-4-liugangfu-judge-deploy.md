@@ -26,12 +26,12 @@
 
 1. **配置读取与双入口架构（同进程运行 FastAPI + 后台 RabbitMQ 消费线程/协程）**：
    - 监听端口固定读取 `SERVICE_PORT`（默认 `8083`）；默认值与并发上限读取 `JUDGE_DEFAULT_TIME_MS`（默认 `2000`）、`JUDGE_DEFAULT_MEMORY_MB`（默认 `256`）、`JUDGE_CONCURRENCY`（默认 `1`）；RabbitMQ 读取 `RABBITMQ_HOST/PORT/USER/PASSWORD/VHOST`。
-   - FastAPI 必须注册全局异常处理器（`RequestValidationError` -> HTTP `400` + `code: 40001` 等），提供 `GET /health`、`GET /metrics`（额外统计 `oj_judge_tasks_total{status="..."}`）和内部试运行接口 `POST /internal/v1/judge/dry-run`（必须校验 `X-Internal-Token`）。
+   - FastAPI 必须注册全局异常处理器（`RequestValidationError` -> HTTP `400` + `code: 40001` 等），提供 `GET /health`（扁平 JSON）、`GET /metrics`（`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`，及 `oj_judge_tasks_total{status="..."}`）和内部试运行接口 `POST /internal/v1/judge/dry-run`（必须校验 `X-Internal-Token`）。
    - 使用并发信号量（如 `Semaphore(JUDGE_CONCURRENCY)`）控制单个 512MB 容器内同时运行/编译（如 `g++`）的沙箱数量，避免 `dry-run` 与 MQ 任务同时编译触发 OOM。
    - 后台 Consumer 连接 RabbitMQ（启动失败需内置重试等待），严格使用冻结参数声明 `oj.judge.exchange`（`direct`, `durable=True`, `auto_delete=False`, `arguments=None`）和 `oj.judge.queue`（`durable=True`, `auto_delete=False`, `exclusive=False`, `arguments=None`），**设置 `prefetch_count = 1`** 和 **Manual Ack**。
 2. **Nacos 服务注册与发现**：
    - 支持 `DISCOVERY_MODE=nacos|static`：
-     - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP`（若非空，例如华为云 ECS-2 填 `ECS2_PRIVATE_IP`）注册 `judge-worker`（端口 `8083`），并配合后台心跳保活；发现 `problem-submission` 地址；
+     - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`（`namespaceId` 为空不传），读取 `NACOS_ADDR` 剥离可能的 `http://` 前缀，优先使用 `REGISTER_IP` 通过 Nacos HTTP v1（`ephemeral=true`）注册 `judge-worker`（端口 `8083`）并配合 5s 后台心跳保活（`/beat` JSON 使用 `"cluster": "DEFAULT"`、`"serviceName": "DEFAULT_GROUP@@judge-worker"`，遇到 `code == 20404` 或非 200 立即重新注册）；仅当 `NACOS_DEREGISTER_ON_EXIT != "false"` 时退出注销；发现 `problem-submission` 时处理 `404` 空列表并过滤 `healthy && enabled`；
      - `static` 模式下直接使用 `PROBLEM_SERVICE_URL`。
 3. **代码判题与安全隔离沙箱（支持 `python` 和 `cpp`）**：
    - 为每次判题在 `/tmp` 下创建唯一临时目录（用完 `finally` 彻底清理）。
@@ -42,15 +42,15 @@
        - `RLIMIT_AS`：限制虚拟内存，**务必对 Python 设置最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`**；
        - `RLIMIT_FSIZE`：限制输出文件大小（防爆盘）；
      - 同时配置 wall-clock `timeout = time_limit_ms / 1000.0 + 0.2`，超时强杀整个进程组（`os.killpg`）并判定 `TLE`；**若进程因 `SIGXCPU` 或 `SIGKILL` 退出且耗时 `>= time_limit_ms`，同样必须判为 `TLE`**。
-     - 输出比对：去除每行末尾空格及文末多余换行（`rstrip` 按行比对）后与期望输出比对，不一致则立刻停止后续用例并判定 `WA`，记录 `failed_case`（`case_index` 为 **1-based** 编号，包含 `input`、`expected`、`actual`，过长字符串截断至 500 字符）。
+     - 输出比对与失败记录：**`WA`、`TLE`、`RE` 三种失败情况均须在首个失败用例处停止，并填充 `failed_case`**（`case_index` 为 **1-based** 编号，包含 `input`、`expected`、`actual`，超长字符串截断至 500 字符；`TLE`/`RE` 时 `actual` 填已捕获的 stdout 或 `""`，`error_output` 填截断至 1KB 的超时或报错信息）；`AC`/`CE`/`SE` 时 `failed_case` 传 `null`。
      - 全部通过判定 `AC`，记录最大单个用例耗时 `time_ms` 和估计内存 `memory_kb`。
-4. **完整状态机回写**：
-   - 收到 MQ 消息后，先调 `PUT /internal/v1/submissions/{id}/status` 更新为 `JUDGING`；
+4. **完整状态机回写**（调用 `problem-submission` 所有 `/internal/v1/*` 接口必须携带请求头 `X-Internal-Token: <INTERNAL_API_TOKEN>`）：
+   - 收到 MQ 消息后，先调 `PUT /internal/v1/submissions/{id}/status` 仅传 `{"status": "JUDGING"}`；
    - 调 `GET /internal/v1/problems/{pid}/testcases` 获取测试用例；
    - 判完后再调 `PUT /internal/v1/submissions/{id}/status` 更新终态；回写成功后执行 `basic_ack`（回写异常时重试 2~3 次，避免阻塞队列）。
 5. **内部接口 `POST /internal/v1/judge/dry-run`**：
    - 供武瑷恬的 AI Agent 实时验证边界用例或修复代码，复用同一套沙箱执行函数。
-   - 参数规范：`expected_output` 可选，当未传、`None` 或为空字符串 `""` 时均跳过输出比对（退出码为 0 即返回 `AC`）；`time_limit_ms` / `memory_limit_mb` 可选（使用环境变量默认值）。
+   - 参数规范：`stdin: str = ""` 可选（默认空字符串）；`expected_output` 可选，当未传、`None` 或为空字符串 `""` 时均跳过输出比对（退出码为 0 即返回 `AC`）；`time_limit_ms` / `memory_limit_mb` 可选（使用环境变量默认值）。
    - 响应规范：无论被测代码结果是 `AC`/`WA`/`TLE`/`RE`/`CE`，接口始终返回 **HTTP `200` + `code: 0`**，实际结论在 `data.status`，编译/运行错误信息在 `data.stderr`。
 
 ### 2.2 容器化安全、双机网络与压测脚本
@@ -98,5 +98,5 @@
 - [ ] **Step 2 内部试运行与 MQ 消费**：实现 FastAPI 全局异常处理器、`/health`、`/metrics`、`/internal/v1/judge/dry-run`，以及受 `JUDGE_CONCURRENCY` 信号量保护的后台 RabbitMQ 消费协程（`prefetch=1` + Manual Ack + 状态回写）。
 - [ ] **Step 3 Nacos 注册与容器安全加固**：接入 Nacos 注册（支持 `REGISTER_IP` 与 `"public"`->`""`），编写非 root 用户 `Dockerfile`，确认 Compose 中不绑定宿主机端口。
 - [ ] **Step 4 单测与本地扩容验证**：跑通 `pytest -v`（覆盖 AC/WA/TLE/RE/CE 与 `dry-run`），验证 `--scale judge-worker=3` 多副本无冲突运行，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR。
-- [ ] **Step 5 华为云双机 + SWR 部署**：构建并推送镜像至华为云 SWR（配置 `IMAGE_REGISTRY`/`IMAGE_TAG`），按 `docs/05-deployment-guide.md` 在 ECS-1（设 `FRONTEND_PORT=80`、`ECS1_REGISTER_IP`、`prometheus.cloud.yml`）与 ECS-2（含 `judge-lb`）完成部署并保留截图撰写《Docker 部署文档》与《华为云部署文档》。
+- [ ] **Step 5 华为云双机 + SWR 部署**：构建并推送镜像至华为云 SWR（配置 `IMAGE_REGISTRY`/`IMAGE_TAG`），按 `docs/05-deployment-guide.md` 在 ECS-1（设 `FRONTEND_PORT=80`、`ECS1_REGISTER_IP`、`PROMETHEUS_CONFIG=./prometheus/prometheus.cloud.yml`）与 ECS-2（同步共享密钥并配置 `judge-lb`）完成部署并保留截图撰写《Docker 部署文档》与《华为云部署文档》。
 - [ ] **Step 6 压测评估报告**：编写 `deploy/locust/locustfile.py`，执行 `docs/04-evaluation-plan.md` 中的三组实验（`CACHE_ENABLED` 缓存对比、1/2/4 副本扩容吞吐量、熔断与死循环故障注入），回填实测数据与截图完成体系结构评估报告。

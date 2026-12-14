@@ -5,7 +5,7 @@
 ## 1. 核心架构与技术栈
 
 - **服务拆分（4 个独立微服务 + 极简前端）**：
-  1. `gateway-auth`（Go / Gin，容器端口 `8080`）：API 网关、JWT 鉴权、Nacos 服务发现、令牌桶限流、下游熔断降级（gobreaker）、SSE 流式代理。
+  1. `gateway-auth`（Go / Gin，容器端口 `8080`）：API 网关、JWT 鉴权、Nacos 服务发现、Redis 60 秒计数窗口限流、下游熔断降级（gobreaker）、SSE 流式代理。
   2. `problem-submission`（Go / Gin，容器端口 `8081`）：题库管理、代码提交与防重幂等、OpenGauss 持久化、Redis 热点缓存、RabbitMQ 异步任务投递。
   3. `ai-agent`（Python 3.11 / FastAPI，容器端口 `8082`）：AI Debug Agent 编排，通过 Function Calling 联动题库服务与判题沙箱服务，SSE 流式输出、Redis 缓存与超时降级。
   4. `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer，内部端口 `8083`，不绑定宿主机端口）：无状态弹性判题沙箱，支持 `python` / `cpp`，受限资源子进程隔离与超时强杀，支持 `--scale judge-worker=N` 横向扩容。

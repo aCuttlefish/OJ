@@ -60,7 +60,7 @@
 
 1. **完整可编译/可运行的源代码**（Go 1.22+ 或 Python 3.11+）。
 2. **生产级 `Dockerfile`**：
-   - Go 服务采用多阶段构建（`golang:1.22-alpine` -> `alpine:3.19` 或 `scratch`），镜像体积尽量控制在 30MB 左右；
+   - Go 服务采用多阶段构建（`golang:1.22-alpine` -> `alpine:3.19`，由于 `nacos-sdk-go/v2` 需写入 `/tmp/nacos/*` 缓存与日志，切勿使用无文件系统目录的 `scratch`），镜像体积尽量控制在 30MB 左右；
    - Python 服务采用 `python:3.11-slim`，显式创建非 root 用户（尤其是 `judge-worker`），清理缓存减少层体积；
    - 必须保证在无外网代理或配置国内镜像源时可稳定构建（预留 `GOPROXY` / `PIP_INDEX_URL` build-arg）。
 3. **自动化测试**：
@@ -83,5 +83,5 @@
 - **启动依赖重试（避免 Compose 并行启动时直接退出或漏注册）**：
   - 当一键拉起 `infra + app` 时，OpenGauss 和 Nacos 往往需要 20~40s 初始化。所有服务启动连接 OpenGauss、Redis、RabbitMQ 及注册 Nacos 时必须内置**指数退避或间隔重试机制**（绝不允许因第一次连不上 Nacos 就只打一行日志并永久不注册，或直接 panic）。
 - **内存约束**：所有容器最终会跑在个人 VMware 虚拟机和 4C8G 华为云上，Go 编译产物保持轻量化，Python 避免引入体积庞大的无用科学计算包（如 torch/transformers）。
-- **优雅退出与超时控制**：所有对外 HTTP 调用必须显式设置 timeout（下游同步接口一般 5s，AI Agent SSE 流式接口设首字节超时 `ResponseHeaderTimeout: 30s` 且不设总请求超时以免截断流式输出），退出时向 Nacos 注销实例。
+- **优雅退出与超时控制**：所有对外 HTTP 调用必须显式设置 timeout（下游同步接口一般 5s，AI Agent 接口设首字节超时 `ResponseHeaderTimeout: 60s` 且不设总请求超时以免截断流式输出）；服务退出时向 Nacos 注销实例（当 `NACOS_DEREGISTER_ON_EXIT=false` 时跳过注销，防止 ECS-2 共享 IP 多副本单节点退出误摘除整组服务）。
 - **保留他人注释与文档**：不要随意删除已有注释和跨模块约定。

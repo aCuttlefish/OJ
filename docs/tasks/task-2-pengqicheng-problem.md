@@ -20,8 +20,8 @@
 
 ### 2.1 `deploy/docker-compose.infra.yml` 与 OpenGauss 连通性验证（最高优先级）
 
-1. 先本地拉起 `opengauss`、`redis`、`rabbitmq`、`nacos`，验证 `init_opengauss.sql`（已采用 OpenGauss 5.0 原生 `ON DUPLICATE KEY UPDATE NOTHING` 语法与显式 `GRANT` 授权）是否在容器首次初始化时自动建表并导入 `users`（2 个哨兵账号）、`problems`（5 道题）且 `oj_user` 拥有完整的表和序列读写权限。
-2. 验证 Go 程序从宿主机/容器连接 OpenGauss 5.0 的实际驱动兼容性（重点排查 OpenGauss 的 `sha256` 认证方式），一旦确定最终可靠的 Go 驱动依赖包名和连接参数，第一时间把 `go.mod` 经验同步给负责 `gateway-auth` 的陈宏伟。
+1. 先本地拉起 `opengauss`、`redis`、`rabbitmq`、`nacos`，验证 `init_opengauss.sql`（含 `SET behavior_compat_options = 'accept_empty_str';` 与原生 `ON DUPLICATE KEY UPDATE NOTHING`）和 `zz_grant_permissions.sh` 是否在容器首次初始化时自动建表、导入 2 个哨兵账号与 5 道题，且 `oj_user` 拥有完整的表和序列读写权限。
+2. 验证 Go 程序从宿主机/容器连接 OpenGauss 5.0 的实际驱动兼容性（说明：`opengauss/opengauss:5.0.0` 容器默认采用 `md5` 认证，使用标准 `pgx/v5` 或 `lib/pq` 配合 `sslmode=disable` 即可直连；如遇裸机部署则为 `sha256`），一旦确定最终可靠的 Go 驱动依赖包名和连接参数，第一时间把 `go.mod` 经验同步给负责 `gateway-auth` 的陈宏伟。
 3. 核对两类预置账号信息与 `gateway-auth` 启动初始化机制衔接顺畅：
    - `admin` / `Admin@2026`
    - `student1` / `Student@2026`
@@ -31,10 +31,10 @@
 
 1. **配置读取、基础中间件与治理**：
    - 监听端口固定读取 `SERVICE_PORT`（默认 `8081`）；OpenGauss 读取 `OPENGAUSS_HOST/PORT/DB/USER/PASSWORD`，Redis 读取 `REDIS_HOST/PORT/PASSWORD/DB`，RabbitMQ 读取 `RABBITMQ_HOST/PORT/USER/PASSWORD/VHOST`。
-   - 从请求头读取 `X-User-Id`、`X-Username`、`X-User-Role`、`X-Request-Id`；所有接口返回统一信封 `{ "code": 0, "message": "ok", "data": ..., "request_id": "..." }`。
-   - 支持 `DISCOVERY_MODE=nacos|static`：在 `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP`（若非空）注册 `problem-submission` 并优雅注销；启动连库/MQ/Nacos 均需内置重试。
+   - 从请求头读取 `X-User-Id`、`X-Username`、`X-User-Role`、`X-Request-Id`（所有需用户鉴权的 `/api/v1/*` 路由必须校验 `X-User-Id` 为正整数，缺失或非法返回 HTTP `401` + `code: 40101`）；所有接口返回统一信封 `{ "code": 0, "message": "ok", "data": ..., "request_id": "..." }`。
+   - 支持 `DISCOVERY_MODE=nacos|static`：在 `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP`（若非空）注册 `problem-submission`（设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`）并优雅注销；启动连库/MQ/Nacos 均需内置重试。
    - 对 `/internal/v1/*` 路由添加独立鉴权中间件：校验 `X-Internal-Token == INTERNAL_API_TOKEN`，否则返回 HTTP `403` + `code: 40301`。
-   - 暴露 `GET /health`（检查 OpenGauss、Redis、RabbitMQ 连通性）和 `GET /metrics`（Prometheus 格式）。
+   - 暴露 `GET /health`（扁平 JSON，检查 OpenGauss、Redis、RabbitMQ 连通性）和 `GET /metrics`（Prometheus 格式：`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`）。
 
 2. **公开题库与提交接口（经网关转发）**：
    - 支持环境变量 `CACHE_ENABLED=true|false`（默认 `true`）。当 `CACHE_ENABLED=false` 时，题库与提交结果查询跳过 Redis 缓存读写直连 OpenGauss（用于架构评估实验一），但 **`Idempotency-Key` 幂等锁依然生效**。
@@ -45,17 +45,17 @@
      - 校验 `language` 必须为 `"python"` 或 `"cpp"`，代码非空且不超过 `JUDGE_MAX_CODE_BYTES`（默认 64KB），题目存在。
      - **幂等性保护**：若请求头携带 `Idempotency-Key`，先执行 Redis `SET NX`（Key: `oj:idem:{user_id}:{key}`，TTL `30s`），若已存在则直接返回 HTTP `409` + `code: 40901`。
      - 向 OpenGauss `submissions` 表插入记录（初始 `status = 'PENDING'`，`total_cases` 为题目隐藏用例总数）。
-     - 向 RabbitMQ `oj.judge.exchange`（Routing Key `judge.task`）发布持久化消息（JSON 格式与交换机/队列参数严格对齐 `docs/03-api-contract.md` 第 7 节：`type="direct"`, `durable=true`, `auto_delete=false`），若发布失败则把记录更新为 `SE` 并返回 `50001`。
+     - 向 RabbitMQ `oj.judge.exchange`（Routing Key `judge.task`）发布持久化消息（启动时须同时执行 `ExchangeDeclare`、`QueueDeclare` 和 `QueueBind`，参数严格对齐 `docs/03-api-contract.md` 第 7 节：`type="direct"`, `durable=true`, `auto_delete=false`, `arguments=nil`），若发布失败则把记录更新为 `SE` 并返回 `50001`。
      - 成功则立即返回 HTTP `202` + `{ "submission_id": ..., "status": "PENDING" }`。
-   - `GET /api/v1/submissions`：支持按 `problem_id`、`page`、`page_size` 分页查询当前用户（`X-User-Id`）的提交历史，返回结构严格对齐 `docs/03-api-contract.md` 第 5.2 节（含 `problem_title`）。
+   - `GET /api/v1/submissions`：支持按可选参数 `problem_id`、`page`、`page_size` 分页查询当前用户（`X-User-Id`）的提交历史（按 `id DESC` 倒序排列），返回结构严格对齐 `docs/03-api-contract.md` 第 5.2 节（含 `problem_title`）。
    - `GET /api/v1/submissions/:id`：**权限校验**：必须校验 `submission.user_id == X-User-Id || X-User-Role == "admin"`，否则返回 `40301`。优先读 Redis `oj:submission:{id}`（仅缓存终态）；未命中查 OpenGauss。若状态为 `AC/WA/TLE/RE/CE/SE`，回填缓存（TTL `120s`）。
 
 3. **内部接口（供 `judge-worker` 与 `ai-agent` 调用）**：
    - `GET /internal/v1/problems/:id/testcases`：返回题目时限、内存限制和完整隐藏 `test_cases` 数组。
    - `GET /internal/v1/submissions/:id/detail`：返回扁平结构完整提交信息（含 `problem_title`、`problem_description`、`input_desc`、`output_desc`、`samples`、`time_limit_ms`、`memory_limit_mb`、`failed_case`），对齐 `docs/03-api-contract.md` 第 6.1 节。
    - `PUT /internal/v1/submissions/:id/status`：
-     - **部分更新语义（关键）**：当 `"status": "JUDGING"` 时，仅更新 `status = 'JUDGING'` 和 `updated_at`，**绝不能把 `total_cases` 等已有字段覆盖成 `0`**；
-     - 当进入终态时，更新所有结果字段并更新/写入 Redis `oj:submission:{id}`。
+     - **部分更新与零值规则（关键）**：**仅 `status` 字段为必填**，其余字段一律允许省略或传零值（**严禁**对 `time_ms`、`passed_cases`、`total_cases` 等字段加 Go Gin `binding:"required"`，否则 `JUDGING` 与 `CE` 回写必报 400）；当 `"status": "JUDGING"` 时，仅更新 `status = 'JUDGING'` 和 `updated_at`，**绝不能把 `total_cases` 等已有字段覆盖成 `0`**；
+     - 当进入终态时，更新结果字段（若 `SE` 未传/`total_cases == 0` 保留数据库已有 `total_cases`），并**回查 OpenGauss 完整 `GET /api/v1/submissions/:id` `data` 对象（含 `user_id`、`code`、`created_at` 等）写入 Redis `oj:submission:{id}`**（或直接删除该缓存 Key）。
 
 ---
 
@@ -73,7 +73,7 @@
 ## 4. 必须交付的产物与自测清单
 
 ### 4.1 目录内必交文件
-- `services/problem-submission/Dockerfile`（多阶段构建，镜像体积 < 40MB）
+- `services/problem-submission/Dockerfile`（多阶段构建，基于 `alpine:3.19`，镜像体积 < 40MB）
 - `services/problem-submission/SOURCE_STRUCTURE.md`
 - `services/problem-submission/DEFENSE_QA.md`
 - 经实际容器启动验证无报错的 `deploy/sql/init_opengauss.sql`

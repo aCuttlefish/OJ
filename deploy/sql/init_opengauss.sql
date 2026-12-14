@@ -6,7 +6,11 @@
 --   2. JSON 字段统一使用 TEXT 存储，确保各语言驱动兼容。
 --   3. OpenGauss 5.0 不支持 PostgreSQL 9.5+ 的 ON CONFLICT 语法，必须使用
 --      原生 ON DUPLICATE KEY UPDATE NOTHING。
+--   4. OpenGauss 5.0 默认兼容模式为 Oracle ('A')，会把空串 '' 转为 NULL，
+--      因此必须开启 behavior_compat_options = 'accept_empty_str'。
 -- ============================================================================
+
+SET behavior_compat_options = 'accept_empty_str';
 
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
@@ -138,13 +142,5 @@ ON DUPLICATE KEY UPDATE NOTHING;
 -- 同步自增序列，避免管理员后续新增题目时主键冲突
 SELECT setval('problems_id_seq', COALESCE((SELECT MAX(id) FROM problems), 1), true);
 
--- ============================================================================
--- 权限授予：OpenGauss 容器初始化脚本默认以超管 omm 执行，必须显式将表、序列
--- 和 Schema 权限授予业务用户 oj_user，否则应用连接会报 permission denied。
--- ============================================================================
-GRANT ALL PRIVILEGES ON DATABASE oj_db TO oj_user;
-GRANT USAGE, CREATE ON SCHEMA public TO oj_user;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO oj_user;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO oj_user;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO oj_user;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO oj_user;
+-- 权限授予已移至同目录脚本 zz_grant_permissions.sh，
+-- 以自动适配 .env 中自定义的 OPENGAUSS_DB / OPENGAUSS_USER。

@@ -9,6 +9,7 @@ services:
       GS_PASSWORD: ${OPENGAUSS_PASSWORD:-OjPass@2026}
       GS_USERNAME: ${OPENGAUSS_USER:-oj_user}
       GS_DB: ${OPENGAUSS_DB:-oj_db}
+      OTHER_PG_CONF: "behavior_compat_options = 'accept_empty_str'"
     ports:
       - "${OPENGAUSS_PORT:-5432}:5432"
     volumes:
@@ -17,7 +18,7 @@ services:
     networks:
       - oj-net
     healthcheck:
-      test: ["CMD-SHELL", "su - omm -c 'gsql -d ${OPENGAUSS_DB:-oj_db} -c \"SELECT 1 FROM problems LIMIT 1;\"' >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "gosu omm bash -c 'source /home/omm/.bashrc && gsql -d ${OPENGAUSS_DB:-oj_db} -c \"SELECT 1 FROM problems LIMIT 1;\"' >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -42,7 +43,7 @@ services:
     networks:
       - oj-net
     healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q '^PONG$$'; else redis-cli ping | grep -q '^PONG$$'; fi"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -77,6 +78,7 @@ services:
       MODE: standalone
       JVM_XMS: 256m
       JVM_XMX: 512m
+      JVM_XMN: 128m
       NACOS_AUTH_ENABLE: "false"
     ports:
       - "8848:8848"

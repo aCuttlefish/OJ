@@ -44,7 +44,7 @@ flowchart TB
     GW -->|"users表注册登录认证"| OG[("OpenGauss 5.0 (:5432)")]
     PS -->|"题目与提交SQL读写"| OG
     PS -->|"热点缓存/幂等键"| RD[("Redis 7 (:6379)")]
-    GW -->|"限流计数"| RD
+    GW -->|"限流计数(60s窗口)"| RD
     AI -->|"诊断结果缓存"| RD
 
     PS -->|"Publish judge.task"| MQ[["RabbitMQ 3.13 (:5672)<br/>oj.judge.exchange -> oj.judge.queue"]]
@@ -123,13 +123,15 @@ sequenceDiagram
     U->>G: POST /api/v1/ai/diagnose (SSE)
     G->>G: 检查 gobreaker 熔断状态 (若AI不可达快速返回50301)
     G->>A: 反向代理流式透传 (FlushInterval: -1)
-    A->>A: 检查 Redis 缓存 oj:ai:cache:{sha256}
+    A->>P: 【流开始前】GET /internal/v1/submissions/{id}/detail (X-Internal-Token)
+    P-->>A: 返回题目、代码、报错、failed_case
+    A->>A: 校验 submission.user_id 归属权 (40401/40301 直接返回HTTP JSON)
+    A->>A: 若已达终态，检查 Redis 缓存 oj:ai:cache:{sha256}
+    A-->>U: 立即返回 HTTP 200 SSE 响应头
     A->>L: 发送题目上下文 + Function Definitions
     L-->>A: 返回 tool_call: get_submission_context(submission_id)
     A-->>U: SSE event: tool_call
-    A->>P: GET /internal/v1/submissions/{id}/detail (X-Internal-Token)
-    P-->>A: 返回题目、代码、报错、failed_case
-    A-->>U: SSE event: tool_result
+    A-->>U: SSE event: tool_result (复用前置校验的上下文)
     A->>L: 回传上下文，请求生成修复代码或边界用例
     L-->>A: 返回 tool_call: run_dry_judge(language, code, stdin)
     A-->>U: SSE event: tool_call
@@ -185,15 +187,16 @@ flowchart LR
 
 在架构实现阶段，以下六个技术细节已提前锁定在设计中，各服务必须严格遵守：
 
-1. **OpenGauss 5.0 语法、权限与驱动兼容**：
+1. **OpenGauss 5.0 语法、空串兼容、权限与驱动**：
    - OpenGauss 5.0 基于 PostgreSQL 9.2 内核，**不支持** `ON CONFLICT (...) DO NOTHING`，初始化 SQL 必须使用原生 `ON DUPLICATE KEY UPDATE NOTHING`；
-   - 容器初始化脚本由超管 `omm` 执行，末尾必须显式向应用用户 `oj_user` 授予库、Schema、表及自增序列的全部权限，否则业务连接报 `permission denied`；
-   - JSON 字段统一定义为 `TEXT` 类型，由应用层序列化，规避各语言驱动扩展类型解析差异；驱动需验证 OpenGauss 默认 `sha256` 认证方式。
+   - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此底座 Compose 通过 `OTHER_PG_CONF` 且 SQL 顶部显式开启 `behavior_compat_options = 'accept_empty_str'`；
+   - 容器初始化脚本由超管 `omm` 执行，末尾通过 `zz_grant_permissions.sh` 动态向应用用户授予库、Schema、表及自增序列权限；
+   - JSON 字段统一定义为 `TEXT` 类型；`opengauss:5.0.0` 容器默认采用 `md5` 认证（`sslmode=disable` 可直接用标准 Go `pgx`/`lib/pq` 驱动连接，裸机部署则多为 `sha256`）。
 2. **Nacos 2.x 默认命名空间映射**：
    - Nacos 控制台界面显示的默认命名空间名称为 `public`，但在底层 API 及 Go/Python SDK 中对应的真实 `namespaceId` 为**空字符串 `""`**，必须将 `NACOS_NAMESPACE` 置空并在代码中把 `"public"` 规范化为 `""`。
 3. **Go 网关代理 SSE 流式输出的缓冲问题**：
    - Go 标准库 `httputil.ReverseProxy` 默认不会立即刷新响应流，会导致 `ai-agent` 的流式打字机效果卡到结束才一次性吐出。
-   - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 30s`（不设总请求超时以免截断长流）。
+   - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 60s`（不设总请求超时以免截断长流）。
 4. **Python `RLIMIT_AS` 虚拟内存与 `RLIMIT_CPU` 整秒陷阱**：
    - Python 解释器启动时动态链接库映射就会占用数十 MB 虚拟地址空间，因此 `RLIMIT_AS` 必须设最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`。
    - `RLIMIT_CPU` 仅接受整数秒；若对 1000ms 的题目设置 `RLIMIT_CPU=1`，内核会在 1.00s 先于 `subprocess` 的 wall-clock 超时发 `SIGXCPU` 强杀导致误判为 `RE`。因此必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。

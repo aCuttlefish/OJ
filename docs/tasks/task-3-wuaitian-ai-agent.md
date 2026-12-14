@@ -19,11 +19,11 @@
 ### 2.1 治理、统一异常处理器与基础设施接入
 1. **端口与环境变量**：进程固定监听 `SERVICE_PORT`（默认 `8082`）；Redis 读取 `REDIS_HOST/PORT/PASSWORD/DB`。
 2. **双模服务发现与重试**：支持 `DISCOVERY_MODE=nacos|static`：
-   - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP` 注册 `ai-agent`（建议采用轻量的 Nacos OpenAPI v1 实例注册 + 5s 后台心跳线程保活，或经实测可靠的 v2 SDK，避免老版 Python SDK 掉心跳），并动态轮询解析 `problem-submission` 和 `judge-worker` 的健康实例列表（`judge-worker` 可能有多个副本实例，注意随机或轮询挑选）；启动连接失败需内置重试；
+   - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`（`namespaceId` 为空时不传或传 `""`），读取 `NACOS_ADDR` 剥离可能的 `http://` 前缀，优先使用 `REGISTER_IP` 通过 Nacos HTTP v1（`ephemeral=true`）注册 `ai-agent` 并配合 5s 后台心跳保活（`/beat` JSON 中必须使用 `"cluster": "DEFAULT"` 与 `"serviceName": "DEFAULT_GROUP@@ai-agent"`，遇到 `code == 20404` 或非 200 立即重新注册）；查询 `/instance/list` 遇到 HTTP `404` 视为空列表并过滤 `healthy && enabled`（`judge-worker` 可能有多个副本实例，注意轮询或随机挑选）；启动连接失败需内置重试；
    - `static` 模式下直接使用 `PROBLEM_SERVICE_URL` 和 `JUDGE_SERVICE_URL`。
 3. 调用其他服务内部接口时，统一携带请求头 `X-Internal-Token: <INTERNAL_API_TOKEN>`，并透传 `X-Request-Id`。
 4. **FastAPI 全局异常处理器（关键）**：必须覆盖 `RequestValidationError`（返回 HTTP `400` + `code: 40001`）、`StarletteHTTPException` 与通用 `Exception`，保证所有非流式错误严格返回契约 JSON 信封（不要吐出 FastAPI 默认 `422`）。
-5. 暴露 `GET /health`（检查 Redis 与服务状态）和 `GET /metrics`（Prometheus 格式，统计诊断请求量、缓存命中数、LLM 调用延迟与降级次数）。
+5. 暴露 `GET /health`（扁平 JSON，Redis 断开时返回 HTTP `200` `degraded`）和 `GET /metrics`（Prometheus 格式：必须包含 `http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`，以及诊断请求量、缓存命中数、LLM 调用延迟与降级次数）。
 
 ### 2.2 AI Agent 工具集（Function Calling Tools）
 
@@ -38,14 +38,18 @@
 
 ### 2.3 核心接口：`POST /api/v1/ai/diagnose`
 
-1. **请求参数与越权校验**：
-   - `user_question: str = ""`（可选，默认空字符串）；`stream: bool = True`（可选，默认流式）。
-   - **归属校验**：调用 `get_submission_context` 后，必须校验 `detail["user_id"] == int(X-User-Id) or X-User-Role == "admin"`，否则拒绝服务并返回 HTTP `403` + `code: 40301`（若该提交不存在返回 `40401`）。
+1. **请求参数与严格的前置校验顺序（严禁把 `403`/`404` 放进流生成器内！）**：
+   - `user_question: Optional[str] = ""`（可选，允许缺省或 `null`，统一转 `""`）；`stream: bool = True`（可选，默认流式）。
+   - **执行顺序（冻结）**：
+     1. 校验请求头 `X-User-Id` 为正整数（缺失或非法返回 HTTP `401` JSON `40101`）；
+     2. **在检查 Redis 缓存与创建 `StreamingResponse` 之前**，先调用 `get_submission_context(submission_id)` 拉取上下文：若提交不存在直接返回 HTTP `404` JSON `40401`；若 `detail["user_id"] != user_id and user_role != "admin"` 直接返回 HTTP `403` JSON `40301`；
+     3. 只有通过归属权校验后，再处理缓存与流式响应。
 2. **Redis 语义/内容缓存**：
-   - 计算 `sha256(f"{submission_id}:{user_question.strip()}")`，查询 Redis Key `oj:ai:cache:{sha256}`（TTL `3600s`）。
-   - **写入时机**：**仅当该提交已达终态（`AC/WA/TLE/RE/CE/SE`）且本次非超时降级结果时**才写入缓存；因此只要命中缓存，即保证对应提交已达终态，可直接流式回放 `token` 与 `done {"cached": true, ...}`（无需再调 LLM）。
+   - 计算 `sha256(f"{detail['problem_id']}:{detail['language']}:{detail['status']}:{detail['code'].strip()}:{(user_question or '').strip()}")`，查询 Redis Key `oj:ai:cache:{sha256}`（TTL `3600s`），仅在提交处于终态（`AC/WA/TLE/RE/CE/SE`）时读/写缓存。
+   - **写入内容与时机**：**仅当提交已达终态且本次非超时降级结果时**，将统一 JSON `{"analysis": ..., "suggested_code": ..., "tool_trace": ..., "mock": ...}` 写入缓存；命中缓存时，在流内直接输出 `token` 与 `done {"cached": true, "mock": ...}`（非流式直接返回 JSON），无需再调 LLM。
 3. **双模运行（真实 LLM + 确定性 Mock 模式）**：
-   - 当 `LLM_MOCK_MODE=true` 时，不请求外网大模型，按标准顺序**真实调用上述两个微服务工具接口**（`get_submission_context` 和 `run_dry_judge`），然后输出结构化、高质量的流式诊断结果。这样即使没有 API Key 或现场断网压测，也能完整演示工具调用闭环！
+   - 当 `stream=true` 时，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附带 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。
+   - 当 `LLM_MOCK_MODE=true` 时，不请求外网大模型，按标准顺序**发出 `get_submission_context` 的 `tool_call`/`tool_result`（复用前置拉取的上下文）并真实调用 `judge-worker` 的 `run_dry_judge` 工具接口**，然后流式输出结构化诊断结果。这样即使没有 API Key 或现场断网压测，也能完整演示工具调用闭环！
    - 当 `LLM_MOCK_MODE=false` 时，使用 `openai` 异步客户端（`AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, timeout=LLM_TIMEOUT_SECONDS)`）进行多轮 Tool Calling 循环（限制最大工具调用轮次 `max_rounds=4`，防止死循环）。
 4. **SSE 与非流式双响应格式（含 `50302` 降级协议）**：
    - 当 `stream=true` 时，返回 `StreamingResponse(..., media_type="text/event-stream")`，严格发送以下事件：
@@ -67,7 +71,7 @@
 2. **镜像瘦身**：
    - `requirements.txt` 只装 `fastapi`、`uvicorn`、`httpx`、`openai`、`redis`、`prometheus-client`、`pydantic` 等必要包，**严禁安装 `torch`、`transformers` 等重型机器学习库**。
 3. **跨服务 HTTP 超时**：
-   - 调用 `problem-submission` 设 `timeout=5.0s`，调用 `judge-worker/dry-run` 设 `timeout=10.0s`，避免沙箱执行期间自身无限挂起。
+   - 调用 `problem-submission` 设 `timeout=5.0s`，调用 `judge-worker/dry-run` 设 `timeout=20.0s`（预留 C++ `g++` 编译与 `Semaphore(1)` 排队时间），避免沙箱执行期间自身无限挂起或提前断连。
 
 ---
 

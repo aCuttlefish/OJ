@@ -1,6 +1,12 @@
 # 华为云双机模式专用 Prometheus 配置（部署在 ECS-1 时使用）
-# 使用前请将下方 <ECS2_PRIVATE_IP> 替换为 ECS-2 的实际 VPC 内网 IP，
-# 并在 docker-compose.app.yml 中把 prometheus 挂载路径临时改为此文件。
+# 使用方法:
+#   1. 将下方 <ECS2_PRIVATE_IP> 替换为 ECS-2 的实际 VPC 内网 IP；
+#   2. 在 ECS-1 的 .env 中设置 PROMETHEUS_CONFIG=./prometheus/prometheus.cloud.yml，
+#      无需修改 docker-compose.app.yml。
+# 说明:
+#   当 ECS-2 存在多个 judge-worker 副本时，经 judge-lb 轮询抓取 /metrics 会因不同副本
+#   计数器值不同而触发 rate() 计数重置抖动；如需展示平滑的判题吞吐曲线，演示监控时建议
+#   ECS-2 保持 1 个副本或结合 RabbitMQ 队列监控指标观察消费速率。
 global:
   scrape_interval: 15s
   evaluation_interval: 15s

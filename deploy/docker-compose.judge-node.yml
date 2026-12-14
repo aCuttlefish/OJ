@@ -5,8 +5,10 @@
 #   2. judge-lb (Nginx) 监听 ECS-2 宿主机 8083 端口，利用 Docker 内置 DNS 把来自
 #      ECS-1 (ai-agent/prometheus) 的 /internal/v1/judge/dry-run 和 /metrics 请求
 #      负载均衡转发到各 judge-worker 副本；
-#   3. 请确保 ECS-1 的 .env 已设置 ECS1_REGISTER_IP=<ECS-1内网IP>，这样 ECS-2 的
-#      judge-worker 通过 Nacos 也能跨机解析到 ECS-1 的 problem-submission:8081。
+#   3. 设置 NACOS_DEREGISTER_ON_EXIT=false，避免多副本共用同一 ECS2_PRIVATE_IP:8083
+#      时单个副本缩容/重启误把共享 Nacos 实例整条摘除；
+#   4. 请确保 ECS-1 的 .env 已设置 ECS1_REGISTER_IP=<ECS-1内网IP>，且 ECS-2 的 .env
+#      中的 INTERNAL_API_TOKEN、RABBITMQ_*、DISCOVERY_MODE、NACOS_* 与 ECS-1 一致。
 # 使用方法:
 #   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env pull
 #   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
@@ -17,18 +19,22 @@ services:
     build:
       context: ../services/judge-worker
       dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     restart: unless-stopped
     env_file:
       - ../.env
     environment:
       SERVICE_NAME: judge-worker
       SERVICE_PORT: 8083
-      # 通过 VPC 内网 IP 连接 ECS-1 上的核心组件
-      RABBITMQ_HOST: ${ECS1_PRIVATE_IP}
-      NACOS_ADDR: ${ECS1_PRIVATE_IP}:8848
-      PROBLEM_SERVICE_URL: http://${ECS1_PRIVATE_IP}:8081
+      # 通过 VPC 内网 IP 连接 ECS-1 上的核心组件（未填则立即报错拦截）
+      RABBITMQ_HOST: ${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}
+      NACOS_ADDR: ${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}:8848
+      PROBLEM_SERVICE_URL: http://${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}:${PROBLEM_SERVICE_PORT:-8081}
       # 向 ECS-1 的 Nacos 注册 ECS-2 宿主机内网 IP（指向 judge-lb 监听的 8083 端口）
-      REGISTER_IP: ${ECS2_PRIVATE_IP}
+      REGISTER_IP: ${ECS2_PRIVATE_IP:?ECS2_PRIVATE_IP is required}
+      # 多副本共用同一宿主机 IP:8083，关闭单副本退出自动摘除
+      NACOS_DEREGISTER_ON_EXIT: "false"
     expose:
       - "8083"
     networks:
@@ -44,7 +50,7 @@ services:
     container_name: oj-judge-lb
     restart: unless-stopped
     ports:
-      - "8083:8083"
+      - "${JUDGE_WORKER_PORT:-8083}:8083"
     volumes:
       - ./nginx/judge-lb.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:

@@ -68,7 +68,7 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
      - `IMAGE_REGISTRY=swr.cn-north-4.myhuaweicloud.com/bit-oj`、`IMAGE_TAG=v1.0`
      - `FRONTEND_PORT=80`（让前端直接对外暴露 80 端口）
      - `ECS1_REGISTER_IP=<ECS-1内网IP>`（确保 ECS-2 通过 Nacos 能发现可达的 `problem-submission`）
-  2. 如需在 Prometheus 中一并监控 ECS-2 的判题指标，将 `deploy/prometheus/prometheus.cloud.yml` 中的 `<ECS2_PRIVATE_IP>` 替换为 ECS-2 内网 IP，并挂载该文件启动。
+  2. 如需在 Prometheus 中一并监控 ECS-2 的判题指标，将 `deploy/prometheus/prometheus.cloud.yml` 中的 `<ECS2_PRIVATE_IP>` 替换为 ECS-2 内网 IP，并在 ECS-1 的 `.env` 中设置 `PROMETHEUS_CONFIG=./prometheus/prometheus.cloud.yml`（注：经 `judge-lb` 轮询抓取多副本会触发计数重置抖动，展示 Grafana 吞吐曲线时建议 ECS-2 保持 1 副本或结合 RabbitMQ 队列监控）。
   3. 拉取镜像并启动底座与核心服务（`--scale judge-worker=0` 关闭本地判题副本，完全交给 ECS-2）：
      ```bash
      docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
@@ -76,7 +76,7 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
      docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --scale judge-worker=0
      ```
 - **在 ECS-2 上**：
-  1. 在 `.env` 中配置 `IMAGE_REGISTRY=swr.cn-north-4.myhuaweicloud.com/bit-oj`、`IMAGE_TAG=v1.0`、`ECS1_PRIVATE_IP=<ECS1内网IP>` 和 `ECS2_PRIVATE_IP=<ECS2内网IP>`。
+  1. 从 ECS-1 复制基础 `.env`，并确保 `INTERNAL_API_TOKEN`、`RABBITMQ_USER`、`RABBITMQ_PASSWORD`、`RABBITMQ_VHOST`、`DISCOVERY_MODE`、`NACOS_GROUP`、`NACOS_NAMESPACE` **与 ECS-1 完全一致**；同时配置 `IMAGE_REGISTRY=swr.cn-north-4.myhuaweicloud.com/bit-oj`、`IMAGE_TAG=v1.0`、`ECS1_PRIVATE_IP=<ECS1内网IP>` 和 `ECS2_PRIVATE_IP=<ECS2内网IP>`。
   2. 执行拉取与多副本启动（会自动同时拉起 `judge-lb` Nginx 监听宿主机 `8083:8083` 转发至 2 个 `judge-worker` 副本）：
      ```bash
      docker compose -f deploy/docker-compose.judge-node.yml --env-file .env pull

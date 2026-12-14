@@ -18,6 +18,9 @@
   - `NACOS_GROUP=DEFAULT_GROUP`
   - `NACOS_NAMESPACE` **默认为空字符串 `""`**（Nacos 2.x 默认 `public` 命名空间的真实 ID 为 `""`；各服务代码若读到 `"public"` 必须自动转换为 `""`）。
   - `REGISTER_IP`：可选环境变量；非空时优先作为注册到 Nacos 的实例 IP（华为云双机场景使用）。
+- **Nacos 2.3.2 Go / Python 互通细则**：
+  - Go 端（`nacos-sdk-go/v2`，gRPC `port+1000=9848`）与 Python 端（HTTP v1 `8848`）统一使用 `ephemeral=true`、`groupName=DEFAULT_GROUP`，`namespaceId` 为空时**不传或传 `""`**；Go SDK 必须显式设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`；
+  - Python 端调用 `/nacos/v1/ns/instance/beat` 时，`beat` JSON 必须使用 `"cluster": "DEFAULT"`（不能用 `"clusterName"`）及 `"serviceName": "DEFAULT_GROUP@@<service>"`，若返回 `code == 20404` 或非 200 须立即重新调用 `POST /nacos/v1/ns/instance` 注册；查询 `/instance/list` 遇到 HTTP `404` 视为空列表并过滤 `healthy && enabled`；读取 `NACOS_ADDR` 时剥离可能存在的 `http://` 前缀；当 `NACOS_DEREGISTER_ON_EXIT=false` 时退出跳过注销。
 - **服务发现双模式**：所有服务支持 `DISCOVERY_MODE=nacos|static`。当为 `static` 时，直接使用环境变量 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`、`JUDGE_SERVICE_URL`。
 - **端口读取规则**：所有微服务进程内部固定监听 `SERVICE_PORT`（默认对应上表容器端口），禁止读取 `GATEWAY_PORT`/`PROBLEM_SERVICE_PORT` 等宿主机映射变量作为监听端口。
 
@@ -42,11 +45,11 @@
 | :--- | :--- | :--- | :--- |
 | `0` | `200` / `201` / `202` | 成功 | 正常业务响应（包含 `dry-run` 沙箱正常运行完毕后返回的业务判题状态） |
 | `40001` | `400` | 参数校验失败 | 缺少必填字段、不支持的语言、代码超长、FastAPI 参数校验失败 |
-| `40101` | `401` | 未认证或令牌无效 | 缺少 Bearer Token、JWT 过期或签名错误 |
+| `40101` | `401` | 未认证或令牌无效 | 缺少 Bearer Token、JWT 过期或签名错误、登录用户名或密码错误、下游缺少/非法 `X-User-Id` |
 | `40301` | `403` | 权限不足 | 非管理员建题、查看/诊断他人提交、外部请求 `/internal/*`、内部令牌错误 |
 | `40401` | `404` | 资源不存在 | 题目 ID 或提交记录 ID 不存在 |
 | `40901` | `409` | 资源冲突/重复操作 | 用户名已存在、命中 `Idempotency-Key` 重复提交 |
-| `42901` | `429` | 请求过于频繁 | 触发网关令牌桶限流 |
+| `42901` | `429` | 请求过于频繁 | 触发网关 Redis 60 秒计数窗口限流 |
 | `50001` | `500` | 服务内部错误 | 数据库/MQ 异常 |
 | `50301` | `503` | 下游服务不可用/已熔断 | 网关熔断器打开（如 `ai-agent` 宕机或不可达） |
 | `50302` | `503` / SSE `error` / `200`(non-stream) | LLM 超时或降级 | `ai-agent` 内部捕获云端大模型超时/限流后触发规则降级 |
@@ -78,6 +81,7 @@
      - `X-Username`: 用户名（如 `"student1"`）
      - `X-User-Role`: `"user"` 或 `"admin"`
      - `X-Request-Id`: UUID 链路追踪 ID（若客户端未传则由网关生成）
+   - 下游所有需用户鉴权的 `/api/v1/*` 接口必须校验 `X-User-Id` 为正整数，若缺失或格式非法一律返回 HTTP `401` + `code: 40101`。
 4. **内部服务鉴权**：
    - 所有 `/internal/v1/*` 接口必须校验请求头 `X-Internal-Token` 是否等于环境变量 `INTERNAL_API_TOKEN`，不匹配直接返回 HTTP `403` + `code: 40301`。
    - `gateway-auth` 必须拦截所有外部发往 `/internal/*` 的路径，直接拒绝并返回 HTTP `403` + `code: 40301`。
@@ -99,7 +103,7 @@
 
 ### 5.1 认证模块（`gateway-auth` 本地处理）
 
-- **注册**：`POST /api/v1/auth/register`（免鉴权）
+- **注册**：`POST /api/v1/auth/register`（免鉴权；校验规则：`username` 长度 `3~64` 字符，`password` 长度 `>= 6` 字符）
   - Request: `{ "username": "alice", "password": "Password123" }`
   - Response (`201`): `{ "code": 0, "message": "ok", "data": { "id": 3, "username": "alice", "role": "user" }, "request_id": "..." }`
 - **登录**：`POST /api/v1/auth/login`（免鉴权）
@@ -165,7 +169,7 @@
       "request_id": "..."
     }
     ```
-- **提交历史列表**：`GET /api/v1/submissions?problem_id=1&page=1&page_size=20`（需 JWT，仅返回当前用户 `X-User-Id` 的提交；`page` 默认 `1`，`page_size` 默认 `20` 且上限 `100`）
+- **提交历史列表**：`GET /api/v1/submissions?problem_id=1&page=1&page_size=20`（需 JWT，仅返回当前用户 `X-User-Id` 的提交；`problem_id` 可选，不传则查全部；按 `id DESC` 倒序排列；`page` 默认 `1`，`page_size` 默认 `20` 且上限 `100`）
   - Response (`200`):
     ```json
     {
@@ -192,7 +196,7 @@
     }
     ```
 - **单条提交状态详情**：`GET /api/v1/submissions/:id`（需 JWT；服务端须校验 `submission.user_id == X-User-Id || X-User-Role == "admin"`，否则返回 `40301`）
-  - 注意：`failed_case.case_index` 为 **1-based** 编号（从 `1` 开始）；当无失败用例（如 `PENDING`/`JUDGING`/`AC`/`CE`）时，`failed_case` 固定返回 `null`。
+  - 注意：`failed_case.case_index` 为 **1-based** 编号（从 `1` 开始）；当无失败用例（如 `PENDING`/`JUDGING`/`AC`/`CE`/`SE`）时，`failed_case` 固定返回 `null`。
   - Response (`200`):
     ```json
     {
@@ -225,7 +229,12 @@
 
 ### 5.3 AI Debug Agent 模块（`gateway-auth` 转发至 `ai-agent :8082`）
 
-- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT；服务端拉取提交上下文后须校验 `submission.user_id == X-User-Id || X-User-Role == "admin"`，否则返回 `40301`）
+- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT）
+  - **前置校验与流启动顺序（严禁颠倒，防止 IDOR 越权绕过与流开始后无法返回 403/404 HTTP 状态码）**：
+    1. 校验 `X-User-Id` 为正整数（否则 HTTP `401` + `40101`）；
+    2. **在检查 Redis 缓存与创建 SSE `StreamingResponse` 之前**，先调用 `GET /internal/v1/submissions/{submission_id}/detail`：若不存在直接返回 HTTP `404` JSON `40401`；若 `detail.user_id != X-User-Id && X-User-Role != "admin"` 直接返回 HTTP `403` JSON `40301`；
+    3. 仅当提交已达终态（`AC/WA/TLE/RE/CE/SE`）时检查 Redis 缓存 `oj:ai:cache:{sha256}`（Key 计算公式：`sha256(f"{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}")`，存入统一 JSON `{"analysis": "...", "suggested_code": "...", "tool_trace": [...], "mock": false}` 供流式/非流式共用）；
+    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ...}`；未命中缓存时运行工具调用闭环（仍可发出 `get_submission_context` 的 `tool_call`/`tool_result` 事件复用前置拉取的上下文 + `run_dry_judge`）。
   - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`）:
     ```json
     {
@@ -340,9 +349,11 @@
      ```
 3. **回写判题状态与结果（供 `judge-worker` 使用）**：
    `PUT /internal/v1/submissions/:id/status`
-   - **部分更新规则（冻结）**：
-     - 当请求体 `"status": "JUDGING"` 时，仅更新数据库的 `status = 'JUDGING'` 与 `updated_at`，**禁止覆盖 `total_cases`、`passed_cases` 等已有字段**，且**禁止写入 Redis 缓存**；
-     - 当进入终态（`AC`/`WA`/`TLE`/`RE`/`CE`/`SE`）时，更新所有结果字段；若 `failed_case` 为 `null` 或省略，数据库 `failed_case_json` 存 `""`（查询层遇到 `""` 跳过 `json.Unmarshal` 直接返回 `"failed_case": null`），并将终态结果写入 Redis `oj:submission:{id}`。
+   - **部分更新与参数规则（冻结）**：
+     - 仅 `status` 为必填字段，其余所有字段均允许省略或传零值（Go Gin 端**严禁**对数值或字符串结果字段加 `binding:"required"`）；
+     - `JUDGING` 状态请求体示例：`{ "status": "JUDGING" }`。服务端仅更新 `status = 'JUDGING'` 与 `updated_at`，**禁止覆盖 `total_cases`、`passed_cases` 等已有字段**，且**禁止写入 Redis 缓存**；
+     - `WA`、`TLE`、`RE` 三种失败终态**均必须在首个失败用例处停止并填充 `failed_case`**（1-based `case_index`，超长字段截断至 500 字符；`TLE`/`RE` 时 `actual` 填已捕获 stdout 或 `""`），`AC`/`CE`/`SE` 传 `failed_case: null`；若为 `SE` 且未传/`total_cases == 0`，保留数据库已有 `total_cases`；
+     - 当进入终态后，数据库 `failed_case_json` 无失败用例存 `""`（查询层跳过 `json.Unmarshal` 返回 `"failed_case": null`）；写入 Redis `oj:submission:{id}` 时**必须序列化回查 OpenGauss 后的完整 `GET /api/v1/submissions/:id` `data` 对象**（含 `id`、`user_id`、`problem_id`、`language`、`code`、`created_at`、`updated_at`），或直接删除该缓存 Key 让下次读取回源。
    - Request（终态示例）:
      ```json
      {
@@ -366,7 +377,7 @@
 
 1. **沙箱试运行接口（供 `ai-agent` 验证生成用例或修复代码）**：
    `POST /internal/v1/judge/dry-run`
-   - 字段规则：`expected_output` 可选（未传、`null` 或空字符串 `""` 时均跳过输出比对，只要进程退出码为 `0` 即返回 `AC`）；`time_limit_ms` 可选（默认读 `JUDGE_DEFAULT_TIME_MS=2000`）；`memory_limit_mb` 可选（默认读 `JUDGE_DEFAULT_MEMORY_MB=256`）。
+   - 字段规则：`stdin` 可选（默认 `""`）；`expected_output` 可选（未传、`null` 或空字符串 `""` 时均跳过输出比对，只要进程退出码为 `0` 即返回 `AC`）；`time_limit_ms` 可选（默认读 `JUDGE_DEFAULT_TIME_MS=2000`）；`memory_limit_mb` 可选（默认读 `JUDGE_DEFAULT_MEMORY_MB=256`）。
    - 状态码规则：无论被测代码跑出 `AC`、`WA`、`TLE`、`RE` 还是 `CE`，接口均返回 **HTTP `200` + `code: 0`**，实际判题结论在 `data.status`，编译或运行报错在 `data.stderr`。
    - Request:
      ```json
@@ -435,5 +446,6 @@
 
 ## 9. 公共监控端点（全部 4 个服务必选）
 
-- `GET /health`：返回 HTTP `200`（服务健康）或 `503`（核心依赖断开），JSON 包含 `status`、`service`、`dependencies`。
-- `GET /metrics`：暴露 Prometheus 文本格式指标（至少包含 `http_requests_total`、`http_request_duration_seconds`，`judge-worker` 额外建议包含 `oj_judge_tasks_total{status=...}`）。
+- `GET /health`：**豁免标准信封，直接返回扁平 JSON**：
+  `{ "status": "ok" | "degraded" | "down", "service": "<service_name>", "dependencies": { "<dep>": "ok" | "down" } }`。核心依赖（如数据库/MQ）不可达返回 HTTP `503`（`down`），可降级依赖（如 `gateway-auth` 或 `ai-agent` 中的 Redis）不可达时返回 HTTP `200`（`degraded`）。
+- `GET /metrics`：暴露 Prometheus 文本格式指标：基础指标必须包含 `http_requests_total{method, path, status}` 与 `http_request_duration_seconds{method, path}`（其中 `path` 使用路由模板如 `/api/v1/submissions/:id`，严禁使用原始 ID 导致指标基数爆炸）；`judge-worker` 额外包含 `oj_judge_tasks_total{status=...}`。
