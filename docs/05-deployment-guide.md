@@ -44,7 +44,7 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 
 ### 2.1 资源购买与省钱关键点
 1. **先查代金券规则**：登录华为云“费用中心 -> 优惠券”，确认是否支持**按需计费**的 ECS 与 SWR。
-2. **购买节奏**：前 7 天在本地联调；**12 月 21 日左右再开按需服务器**，连续运行 9 天至 12 月 29 日答辩结束，总计约 180~240 元，400 元券完全够用。
+2. **开通顺序与费用控制**：建议等本地 Docker Compose 全链路联调通过后再开通按需服务器，减少闲置计费；按实际使用时长计费，400 元代金券足够覆盖测试与答辩演示。
 3. **资源清单**（两台机器务必放在**同一个 VPC 和子网**下）：
    - **ECS-1（核心控制与数据节点）**：按需，4核 8G，Ubuntu 22.04，40GB 系统盘。绑定一个弹性公网 IP（EIP），**带宽务必选“按流量计费”，峰值 5M**（千万不要选“按固定带宽包月”）。
    - **ECS-2（独立判题计算节点）**：按需，2核 4G，Ubuntu 22.04，40GB 系统盘。如券余额充足可绑按流量 EIP 方便拉镜像和 SSH；也可以不绑公网 IP，通过 ECS-1 跳板机 SSH 登录。
@@ -68,7 +68,7 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
   ```bash
   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
   ```
-- **答辩结束立刻释放**：12 月 29 日答辩完成后**当天删除两台按需 ECS 和 EIP**，避免超额扣费。
+- **验收完成及时释放**：现场验收完成后及时删除两台按需 ECS 和 EIP，避免继续计费。
 
 ---
 

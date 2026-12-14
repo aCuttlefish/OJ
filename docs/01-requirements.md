@@ -1,8 +1,7 @@
 # 01 需求分析文档
 
 > **项目名称**：基于异构微服务与容器沙箱的在线代码评测与 AI Debug Agent 系统（`oj-microservices`）  
-> **课程名称**：北京理工大学《软件体系结构原理与方法》小组大作业  
-> **开发周期**：2026-12-14 至 2026-12-27（12-27 20:00 前提交 PPT，12-29 现场答辩）
+> **课程名称**：北京理工大学《软件体系结构原理与方法》小组大作业
 
 ---
 
@@ -22,7 +21,7 @@
 
 ## 2. 功能性需求（极简高价值闭环）
 
-为保证 13 天工期内的架构深度，本系统只保留最核心的 4 项功能域：
+为突出软件体系结构与微服务核心技术、避免业务功能膨胀，本系统只保留最核心的 4 项功能域：
 
 ### FR-1 用户认证与统一入口治理（`gateway-auth`）
 - 支持用户注册、登录与个人信息查询，基于 JWT（HS256）完成无状态鉴权；
@@ -72,13 +71,37 @@
 
 ---
 
-## 5. 13 天里程碑计划
+## 5. 任务拆解与依赖顺序（WBS）
 
-| 阶段 | 日期 | 目标与产出 |
-| :--- | :--- | :--- |
-| **Phase 1：底座与契约落地** | 12.14 - 12.15 | 仓库建库、全员拉分支；彭启诚跑通 OpenGauss/Redis/MQ/Nacos 容器底座；全员熟悉 `03-api-contract.md` |
-| **Phase 2：并行开发与单测** | 12.16 - 12.20 | 4 个 AI Harness 在各自分支完成服务编码、Dockerfile、`SOURCE_STRUCTURE.md`、本地单元测试 |
-| **Phase 3：本地 Compose 联调** | 12.21 - 12.22 | 4 服务合入 `main`，用 `docker-compose.app.yml` 跑通完整链路 + AI 工具闭环调用 |
-| **Phase 4：华为云部署与压测** | 12.23 - 12.24 | 镜像推华为云 SWR，完成 ECS-1 + ECS-2 双机部署；刘罡甫完成 Locust 压测和评估表填报 |
-| **Phase 5：VMware 与录屏** | 12.25 - 12.26 | 彭启诚打包 VMware 虚拟机（密码 `123456`）；武瑷恬完成 15 分钟录屏；全员补齐 5 份文档截图 |
-| **Phase 6：PPT 交付与预演** | 12.27 20:00 前 | 陈宏伟整合最终答辩 PPT 发至 `ronbit@163.com`；全员按 `DEFENSE_QA.md` 模拟交叉提问 |
+本项目不预设固定日期，按**依赖关系**推进，能并行的环节由 4 名成员同步开展：
+
+```mermaid
+flowchart LR
+    T0["T0 底座与数据库初始化\n(彭启诚)"] --> T1["T1 网关与前端\n(陈宏伟)"]
+    T0 --> T2["T2 题库与提交服务\n(彭启诚)"]
+    T0 --> T3["T3 AI Debug Agent\n(武瑷恬)"]
+    T0 --> T4["T4 弹性判题沙箱\n(刘罡甫)"]
+    T1 --> T5["T5 本地全链路联调\n(全员)"]
+    T2 --> T5
+    T3 --> T5
+    T4 --> T5
+    T5 --> T6A["T6-A 华为云双机+SWR与压测评估\n(刘罡甫)"]
+    T5 --> T6B["T6-B VMware虚拟机打包\n(彭启诚)"]
+    T6A --> T6C["T6-C 15分钟演示录屏\n(武瑷恬)"]
+    T6B --> T6C
+    T6A --> T7["T7 文档截图整合与答辩PPT\n(陈宏伟总控 / 全员)"]
+    T6C --> T7
+```
+
+| 任务编号 | 任务模块 | 负责人 | 前置依赖 | 具体子任务拆解 | 完成标准（Definition of Done） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **T0** | 底座与数据库验证 | 彭启诚 | 无 | 1. 拉起 `docker-compose.infra.yml`（OpenGauss/Redis/MQ/Nacos）<br>2. 验证 `init_opengauss.sql` 建表、5 道题与 2 个用户哈希<br>3. 确定并向陈宏伟同步 Go 连接 OpenGauss 的可用驱动包与参数 | 容器全部 `healthy`，`student1` / `admin` 密码哈希验证通过，Go 驱动连通性确认 |
+| **T1** | API 网关与前端 | 陈宏伟 | `T0`（仅认证连库部分依赖驱动确认；其余可先用 Mock） | 1. 注册/登录/JWT 签发与 `/internal/*` 拦截<br>2. Redis 用户级限流与 `gobreaker` 下游熔断<br>3. Nacos 服务发现与 SSE 流式反向代理（`FlushInterval: -1`）<br>4. 极简 3 页面前端 + Nginx 配置 | `go test ./...`、`npm run build`、Docker 构建通过，独立交付 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` |
+| **T2** | 题库与提交服务 | 彭启诚 | `T0` | 1. 题库列表/详情接口（严禁泄露隐藏用例）与 Redis 缓存<br>2. 提交接口（`Idempotency-Key` 防重 + 写库 + 发 MQ）<br>3. 供判题机与 Agent 调用的 3 个 `/internal/v1/*` 接口<br>4. 状态回写与终态缓存 | `go test ./...`、Docker 构建通过，能接收提交并正确推入 RabbitMQ |
+| **T3** | AI Debug Agent | 武瑷恬 | 无（可用 Mock 下游先行单测） | 1. 双模切换（`LLM_MOCK_MODE=true/false`）与超时降级<br>2. Function Calling 联动 `get_submission_context` 与 `run_dry_judge`<br>3. SSE 事件流输出与 Redis 结果缓存 | `pytest -v`、Docker 构建通过，Mock 与真实模式下均能跑通两次工具调用闭环 |
+| **T4** | 弹性判题沙箱 | 刘罡甫 | 无（可用本地单测先行） | 1. RabbitMQ 消费（`prefetch=1` + Manual Ack）与状态回写<br>2. `python`/`cpp` 受限沙箱（`setrlimit` + 超时强杀进程组）<br>3. `/internal/v1/judge/dry-run` 接口与非 root 容器化<br>4. 编写 Locust 压测脚本 | `pytest -v` 覆盖 AC/WA/TLE/RE/CE，Docker 构建且 `--scale judge-worker=3` 无端口冲突 |
+| **T5** | 本地全链路联调 | 全员（陈宏伟主持） | `T1`~`T4` 合入 `main` | 1. `docker-compose.app.yml` 一键拉起全栈<br>2. 走通注册登录 -> 交第 5 题触发 TLE -> AI Agent 诊断+沙箱试运行 -> 改对变 AC<br>3. 演练 `docker stop oj-ai-agent` 熔断降级 | 全链路端到端跑通，Nacos 看到 4 个服务在线，Prometheus 抓到指标 |
+| **T6-A** | 华为云部署与评估 | 刘罡甫（武瑷恬协助 ATAM） | `T5` | 1. 镜像推送华为云 SWR<br>2. ECS-1 + ECS-2 双机 VPC 内网部署<br>3. 执行 `04-evaluation-plan.md` 3 组实验并填表截图 | 华为云公网可演示，压测与故障注入实验数据及截图全部补齐 |
+| **T6-B** | VMware 虚拟机交付 | 彭启诚 | `T5` | 1. 配置 Ubuntu 虚拟机（登录密码 `123456`）<br>2. 预装 IDE、代码仓库、离线 Docker 镜像缓存与云端截图文档 | 断网下在虚拟机内执行 `docker compose up -d` 可完整拉起并演示 |
+| **T6-C** | 15 分钟演示录屏 | 武瑷恬 | `T5`、`T6-A` | 1. 按 `05-deployment-guide.md` 剧本录制源码打包、镜像构建发布、功能操作、部署扩容 4 个片段 | 输出约 15 分钟清晰无卡顿录屏 |
+| **T7** | 文档定稿与 PPT | 陈宏伟总控 / 全员 | `T6-A`~`T6-C` | 1. 汇齐 5 份课程文档截图<br>2. 整合 20 分钟答辩 PPT<br>3. 全员按各自 `DEFENSE_QA.md` 交叉模拟提问 | 交付物齐全，每人均能独立回答所写模块的技术细节与架构取舍 |

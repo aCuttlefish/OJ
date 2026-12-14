@@ -25,7 +25,7 @@
 3. 确保在 `.env.example` 中的预置测试用户密码与 `init_opengauss.sql` 中的 `bcrypt` 哈希完全匹配：
    - `admin` / `Admin@2026`
    - `student1` / `Student@2026`
-   *(提示：仓库初始化 SQL 中的 bcrypt 占位哈希需要你在第 1 天用标准 bcrypt 工具生成真实有效的 `$2a$10$...` 哈希并替换测试验证，确保登录直接能过)*
+   *(提示：仓库初始化 SQL 中的 bcrypt 占位哈希需要你在首次联调底座时用标准 bcrypt 工具生成真实有效的 `$2a$10$...` 哈希并替换验证，确保登录直接能过)*
 
 ### 2.2 `services/problem-submission`（Go 1.22 + Gin，端口 `8081`）
 
@@ -81,7 +81,11 @@
 
 ---
 
-## 5. 组员个人课程里程碑（答辩与交付）
+## 5. 拆解执行清单（按先后顺序勾选）
 
-- 负责撰写《数据库设计与核心功能详细设计文档》。
-- **负责 VMware 虚拟机环境组装与打包（第 8 页硬性交付物）**：系统登录密码统一设为 **`123456`**，内含打开本仓库的 IDE、Go/Python 环境、预构建好的全套 Docker 镜像缓存，以及云端部署截图文档。
+- [ ] **Step 1 基础设施底座先行（优先交接）**：启动 `docker-compose.infra.yml`，验证 `init_opengauss.sql` 建表与 5 道题导入；验证 Go 连接 OpenGauss 的驱动兼容性，并把 `admin` / `student1` 真实 bcrypt 哈希更新进 SQL 后同步给陈宏伟。
+- [ ] **Step 2 公开题库与缓存**：实现 `problem-submission` 的 `/health`、`/metrics`、Nacos 注册，以及题目列表/详情查询与 Redis 缓存（确保绝不返回隐藏测试用例）。
+- [ ] **Step 3 幂等提交与 MQ 投递**：实现 `POST /api/v1/submissions` 的 `Idempotency-Key` 防重、写库 `PENDING` 及 RabbitMQ `oj.judge.exchange` 持久化投递与查询接口。
+- [ ] **Step 4 内部接口与终态缓存**：实现供判题机和 AI Agent 调用的 3 个 `/internal/v1/*` 接口（含 `X-Internal-Token` 校验），并在结果回写至终态时写入 Redis 缓存。
+- [ ] **Step 5 单测与交付文档**：跑通 `go test ./...` 与 Docker 镜像构建，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR 合入 `main`。
+- [ ] **Step 6 虚拟机与文档交付**：完成《数据库设计与核心功能详细设计文档》，并在全员联调通过后组装交付 **VMware 虚拟机**（登录密码统一设为 **`123456`**，内含 IDE、源码、预构建 Docker 镜像缓存与云端部署文档）。

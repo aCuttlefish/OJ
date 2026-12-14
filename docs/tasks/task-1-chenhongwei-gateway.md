@@ -87,7 +87,11 @@
 
 ---
 
-## 5. 组员个人课程里程碑（答辩与交付）
+## 5. 拆解执行清单（按先后顺序勾选）
 
-- 担任 PR 合入把关人：审阅其他三位组员的 PR，确认未改动冻结契约后合入 `main`。
-- 汇总全组材料完成最终 **20 分钟答辩 PPT**（12 月 27 日 20:00 前发至 `ronbit@163.com`），重点突出微服务拆分、异构架构、AI Agent 工具闭环、华为云部署与评估数据。
+- [ ] **Step 1 仓库与底座对齐**：拉取 `main` 并切出 `feat/gateway-chw`，与彭启诚对齐 OpenGauss 的 Go 驱动依赖包与连接参数。
+- [ ] **Step 2 认证与基础中间件**：实现 `gateway-auth` 的 `/health`、`/metrics`、`X-Request-Id`、`users` 表注册/登录与 JWT 签发校验，以及 `/internal/*` 拦截。
+- [ ] **Step 3 网关治理能力**：接入 Nacos 服务发现（同时支持 `static` 模式）、Redis 令牌桶限流、`gobreaker` 熔断降级，以及 `FlushInterval: -1` 的 SSE 代理。
+- [ ] **Step 4 极简前端与 Nginx**：完成 3 个页面（登录与题库列表、做题与状态轮询、AI Debug 流式面板）和 `nginx.conf` 代理配置。
+- [ ] **Step 5 单测与交付文档**：跑通 `go test ./...`、`npm run build` 和 Docker 镜像构建，补齐 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR。
+- [ ] **Step 6 组长收尾交付**：审阅合入全员 PR、主持本地 Compose 全链路联调、整理《需求分析文档》《架构设计文档》与最终 **20 分钟答辩 PPT**（按课程要求发至 `ronbit@163.com`）。

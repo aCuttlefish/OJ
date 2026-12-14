@@ -85,7 +85,11 @@
 
 ---
 
-## 5. 组员个人课程里程碑（答辩与交付）
+## 5. 拆解执行清单（按先后顺序勾选）
 
-- **华为云双机 + SWR 部署主责**：按 `docs/05-deployment-guide.md` 购买按需 ECS-1（4C8G）与 ECS-2（2C4G），上传镜像至 SWR，配置安全组内网互通并截图撰写《Docker 部署文档》与《华为云部署文档》。
-- **体系结构评估报告主责**：跑完 `docs/04-evaluation-plan.md` 中的三组定量压测与故障注入实验（1 vs 2 vs 4 副本扩容、Redis 缓存对比、停掉 AI 服务熔断演练），把真实数字与 Grafana/Locust 截图填入报告。
+- [ ] **Step 1 隔离沙箱核心逻辑**：切出 `feat/judge-lgf`，实现支持 `python` 和 `cpp`（`g++` 编译）的子进程沙箱、`resource.setrlimit` 限制与 `os.killpg` 超时强杀，严格区分 8 种状态并截断超长输出。
+- [ ] **Step 2 内部试运行与 MQ 消费**：实现 FastAPI `/health`、`/metrics`、`/internal/v1/judge/dry-run`，以及后台 RabbitMQ 消费协程（`prefetch=1` + Manual Ack + 状态回写 `problem-submission`）。
+- [ ] **Step 3 Nacos 注册与容器安全加固**：接入 Nacos 注册（支持 `REGISTER_IP` 供双机部署），编写非 root 用户 `Dockerfile`，确认 Compose 中不绑定宿主机端口。
+- [ ] **Step 4 单测与本地扩容验证**：跑通 `pytest -v`（覆盖 AC/WA/TLE/RE/CE 与 `dry-run`），验证 `--scale judge-worker=3` 多副本无冲突运行，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR。
+- [ ] **Step 5 华为云双机 + SWR 部署**：构建并推送镜像至华为云 SWR，按 `docs/05-deployment-guide.md` 完成 ECS-1 与 ECS-2 VPC 内网部署并保留截图撰写《Docker 部署文档》与《华为云部署文档》。
+- [ ] **Step 6 压测评估报告**：编写 `deploy/locust/locustfile.py`，执行 `docs/04-evaluation-plan.md` 中的三组实验（Redis 缓存对比、1/2/4 副本扩容吞吐量、熔断与死循环故障注入），回填实测数据与截图完成体系结构评估报告。

@@ -81,7 +81,11 @@
 
 ---
 
-## 5. 组员个人课程里程碑（答辩与交付）
+## 5. 拆解执行清单（按先后顺序勾选）
 
-- 负责撰写《AI Agent 架构与工具调用设计文档》，并协助刘罡甫完成评估报告中的 ATAM 定性分析。
-- **负责 15 分钟演示录屏的策划与成片录制**（参考 `docs/05-deployment-guide.md` 第 4 节剧本，覆盖源代码打包、Docker 镜像生成发布、功能与 AI 闭环操作、云端/本地部署扩容管理 4 项硬要求）。
+- [ ] **Step 1 服务骨架与双模发现**：切出 `feat/agent-wat`，搭建 FastAPI 框架、`/health`、`/metrics` 与 `DISCOVERY_MODE=nacos|static` 下游地址解析（携带 `X-Internal-Token`）。
+- [ ] **Step 2 两个微服务工具封装**：实现 `get_submission_context`（调 `problem-submission`）与 `run_dry_judge`（调 `judge-worker`），并配置各自 HTTP 超时。
+- [ ] **Step 3 Mock 模式与 SSE 闭环**：先实现 `LLM_MOCK_MODE=true` 下的完整双工具调用 + SSE 事件流（`tool_call`、`tool_result`、`token`、`done`），确保脱离外网 Key 也能端到端跑通。
+- [ ] **Step 4 真实 LLM 接入、缓存与降级**：接入 OpenAI 兼容异步客户端实现多轮 Tool Calling，加上 Redis 结果缓存及超时/限流时的 `50302` 降级摘要。
+- [ ] **Step 5 单测与交付文档**：跑通 `pytest -v` 与 Docker 镜像构建，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR 合入 `main`。
+- [ ] **Step 6 录屏与文档交付**：撰写《AI Agent 架构与工具调用设计文档》，协助刘罡甫补充 ATAM 定性分析，并在全链路跑通后策划录制 **15 分钟演示视频**（覆盖源码打包、镜像生成发布、功能与 AI 闭环、部署扩容管理）。

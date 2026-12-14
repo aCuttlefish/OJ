@@ -50,7 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(status);
 
 -- ============================================================================
--- 预置演示账号（密码均为明文对应的 bcrypt 哈希；彭启诚在第1天联调时请用 Go bcrypt 验证并按需刷新）
+-- 预置演示账号（密码均为明文对应的 bcrypt 哈希；彭启诚在首次初始化联调时请用 Go bcrypt 验证并按需刷新）
 -- admin    / Admin@2026
 -- student1 / Student@2026
 -- ============================================================================
