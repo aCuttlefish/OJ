@@ -1,0 +1,31 @@
+# ==============================================================================
+# 华为云 ECS-2 独立判题计算节点编排文件
+# 使用方法:
+#   在 ECS-2 上配置 .env 中的 ECS1_PRIVATE_IP 和 ECS2_PRIVATE_IP 后运行:
+#   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
+# ==============================================================================
+services:
+  judge-worker:
+    build:
+      context: ../services/judge-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_NAME: judge-worker
+      SERVICE_PORT: 8083
+      # 通过 VPC 内网 IP 连接 ECS-1 上的核心组件
+      RABBITMQ_HOST: ${ECS1_PRIVATE_IP}
+      NACOS_ADDR: ${ECS1_PRIVATE_IP}:8848
+      PROBLEM_SERVICE_URL: http://${ECS1_PRIVATE_IP}:8081
+      # 向 ECS-1 的 Nacos 注册 ECS-2 本机内网 IP（若使用静态或内部 dry-run 请确保安全组放通）
+      REGISTER_IP: ${ECS2_PRIVATE_IP}
+    # 注意: 不固定映射宿主机端口以支持 --scale judge-worker=N 横向扩容
+    expose:
+      - "8083"
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true

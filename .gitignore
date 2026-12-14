@@ -1,0 +1,61 @@
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# VMware & large artifacts
+*.vmdk
+*.vmx
+*.vmxf
+*.vmem
+*.nvram
+*.ova
+*.ovf
+*.mp4
+*.mkv
+
+# Go
+/services/**/bin/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Judge temporary sandbox runtime directories
+/tmp/oj_judge_*
+judge_workdir/
+
+# Docker volume runtime data
+deploy/data/
+opengauss_data/
+rabbitmq_data/
+redis_data/
+nacos_data/
+prometheus_data/
+grafana_data/

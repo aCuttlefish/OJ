@@ -1,0 +1,125 @@
+services:
+  gateway-auth:
+    build:
+      context: ../services/gateway-auth
+      dockerfile: Dockerfile
+    container_name: oj-gateway-auth
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_NAME: gateway-auth
+      SERVICE_PORT: 8080
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    networks:
+      - oj-net
+    mem_limit: 256m
+
+  problem-submission:
+    build:
+      context: ../services/problem-submission
+      dockerfile: Dockerfile
+    container_name: oj-problem-submission
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_NAME: problem-submission
+      SERVICE_PORT: 8081
+    ports:
+      - "${PROBLEM_SERVICE_PORT:-8081}:8081"
+    networks:
+      - oj-net
+    mem_limit: 256m
+
+  ai-agent:
+    build:
+      context: ../services/ai-agent
+      dockerfile: Dockerfile
+    container_name: oj-ai-agent
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_NAME: ai-agent
+      SERVICE_PORT: 8082
+    ports:
+      - "${AI_AGENT_SERVICE_PORT:-8082}:8082"
+    networks:
+      - oj-net
+    mem_limit: 512m
+
+  judge-worker:
+    build:
+      context: ../services/judge-worker
+      dockerfile: Dockerfile
+    # 注意: 严禁绑定宿主机端口(ports)，否则 --scale judge-worker=N 会报端口冲突
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      SERVICE_NAME: judge-worker
+      SERVICE_PORT: 8083
+    expose:
+      - "8083"
+    networks:
+      - oj-net
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: oj-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway-auth
+    networks:
+      - oj-net
+    mem_limit: 128m
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: oj-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - oj-net
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: oj-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-Admin@2026}
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - oj-net
+    mem_limit: 256m
+
+networks:
+  oj-net:
+    name: oj-net
+    driver: bridge
+
+volumes:
+  prometheus_data:
+  grafana_data:
