@@ -1,0 +1,23 @@
+# 华为云双机模式专用 Prometheus 配置（部署在 ECS-1 时使用）
+# 使用前请将下方 <ECS2_PRIVATE_IP> 替换为 ECS-2 的实际 VPC 内网 IP，
+# 并在 docker-compose.app.yml 中把 prometheus 挂载路径临时改为此文件。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "gateway-auth"
+    static_configs:
+      - targets: ["gateway-auth:8080"]
+
+  - job_name: "problem-submission"
+    static_configs:
+      - targets: ["problem-submission:8081"]
+
+  - job_name: "ai-agent"
+    static_configs:
+      - targets: ["ai-agent:8082"]
+
+  - job_name: "judge-worker-cloud"
+    static_configs:
+      - targets: ["<ECS2_PRIVATE_IP>:8083"]

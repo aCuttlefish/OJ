@@ -12,14 +12,14 @@
    ```bash
    cp .env.example .env
    ```
-   如需启用真实 AI 对话，在 `.env` 中填入 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`；纯离线压测时设 `LLM_MOCK_MODE=true`。
+   如需启用真实 AI 对话，在 `.env` 中填入 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`；纯离线压测或断网演示时设 `LLM_MOCK_MODE=true`。
 
 ### 1.2 分两步启动（推荐，确保 OpenGauss 先就绪）
 ```bash
 # 第一步：启动中间件底座（OpenGauss + Redis + RabbitMQ + Nacos）
 docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
 
-# 等待约 20~40 秒，确认所有中间件状态为 healthy
+# 等待约 30~40 秒，确认所有中间件状态为 healthy
 docker compose -f deploy/docker-compose.infra.yml ps
 
 # 第二步：构建并启动 4 个微服务 + 前端 + Prometheus/Grafana
@@ -27,10 +27,10 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 ```
 
 ### 1.3 验证服务访问
-- 前端页面：`http://localhost:3000`（或 `http://localhost`）
+- 前端页面：`http://localhost:3000`（由 `.env` 中的 `FRONTEND_PORT=3000` 控制）
 - 网关健康检查：`http://localhost:8080/health`
 - Nacos 控制台：`http://localhost:8848/nacos`
-- RabbitMQ 控制台：`http://localhost:15672`（账号见 `.env`）
+- RabbitMQ 控制台：`http://localhost:15672`（账号密码见 `.env`）
 - Prometheus / Grafana：`http://localhost:9090` / `http://localhost:3001`
 
 ### 1.4 演示判题服务横向扩容
@@ -50,24 +50,38 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
    - **ECS-2（独立判题计算节点）**：按需，2核 4G，Ubuntu 22.04，40GB 系统盘。如券余额充足可绑按流量 EIP 方便拉镜像和 SSH；也可以不绑公网 IP，通过 ECS-1 跳板机 SSH 登录。
    - **安全组规则**：
      - ECS-1 对公网只开放 `22`（SSH）、`80`（前端）、`8080`（网关演示，可选）、`3001`（Grafana 展示，答辩时可临时放开）；
-     - ECS-1 与 ECS-2 **同一安全组内网全放通**（保证 ECS-2 能连 ECS-1 的 `5672`、`8848`、`8081`）。
+     - ECS-1 与 ECS-2 **同一安全组内网全放通**（确保 VPC 内可互通 `5672` RabbitMQ、`8848`/`9848` Nacos、`8081` 题库服务及 `8083` ECS-2 `judge-lb` 端口）。
 
 ### 2.2 推送镜像至华为云 SWR（满足录屏与文档要求）
 1. 在华为云控制台打开 **容器镜像服务 SWR -> 创建组织（例如 `bit-oj`）-> 生成登录指令**。
-2. 在本地构建并推送 5 个镜像（以 `gateway-auth` 为例）：
+2. 在本地构建并推送 5 个镜像（以 `gateway-auth` 为例，其它 `problem-submission`、`ai-agent`、`judge-worker`、`frontend` 同理）：
    ```bash
    docker login -u <区域>@<AK> -p <登录密钥> swr.cn-north-4.myhuaweicloud.com
    docker build -t swr.cn-north-4.myhuaweicloud.com/bit-oj/gateway-auth:v1.0 ./services/gateway-auth
    docker push swr.cn-north-4.myhuaweicloud.com/bit-oj/gateway-auth:v1.0
    ```
-   （其余 `problem-submission`、`ai-agent`、`judge-worker`、`frontend` 同理推送，并截图保留进《云端部署文档》）
+   推送完成后在 SWR 控制台刷新并截图，保留进《云端部署文档》。
 
-### 2.3 双机分别启动
-- **在 ECS-1 上**：拉取基础设施 + 除 `judge-worker` 外的核心服务（可通过 `--scale judge-worker=0` 或独立执行服务启动），保证 `8080`、`8081`、`8082`、`5672`、`8848` 运行。
-- **在 ECS-2 上**：配置 `.env` 中的 `ECS1_PRIVATE_IP=<ECS1内网IP>` 和 `ECS2_PRIVATE_IP=<ECS2内网IP>`，执行：
-  ```bash
-  docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
-  ```
+### 2.3 双机配置与拉取启动
+- **在 ECS-1 上**：
+  1. 在 `.env` 中设置：
+     - `IMAGE_REGISTRY=swr.cn-north-4.myhuaweicloud.com/bit-oj`、`IMAGE_TAG=v1.0`
+     - `FRONTEND_PORT=80`（让前端直接对外暴露 80 端口）
+     - `ECS1_REGISTER_IP=<ECS-1内网IP>`（确保 ECS-2 通过 Nacos 能发现可达的 `problem-submission`）
+  2. 如需在 Prometheus 中一并监控 ECS-2 的判题指标，将 `deploy/prometheus/prometheus.cloud.yml` 中的 `<ECS2_PRIVATE_IP>` 替换为 ECS-2 内网 IP，并挂载该文件启动。
+  3. 拉取镜像并启动底座与核心服务（`--scale judge-worker=0` 关闭本地判题副本，完全交给 ECS-2）：
+     ```bash
+     docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
+     docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env pull
+     docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --scale judge-worker=0
+     ```
+- **在 ECS-2 上**：
+  1. 在 `.env` 中配置 `IMAGE_REGISTRY=swr.cn-north-4.myhuaweicloud.com/bit-oj`、`IMAGE_TAG=v1.0`、`ECS1_PRIVATE_IP=<ECS1内网IP>` 和 `ECS2_PRIVATE_IP=<ECS2内网IP>`。
+  2. 执行拉取与多副本启动（会自动同时拉起 `judge-lb` Nginx 监听宿主机 `8083:8083` 转发至 2 个 `judge-worker` 副本）：
+     ```bash
+     docker compose -f deploy/docker-compose.judge-node.yml --env-file .env pull
+     docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
+     ```
 - **验收完成及时释放**：现场验收完成后及时删除两台按需 ECS 和 EIP，避免继续计费。
 
 ---
@@ -77,21 +91,25 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 课程要求提交 VMware 虚拟机，内部必须包含：
 1. **登录密码统一设为 `123456`**（系统用户和 root 建议一致，并在《Docker 部署文档》首页注明账号密码）。
 2. **建议分配配置**：Ubuntu 22.04 Desktop（或 Server + 轻量桌面），分配 **4 核 CPU + 8GB 内存（若宿主机支持建议给 10~12GB） + 50GB 动态磁盘**；虚拟机导出前清理 `docker system prune` 悬空层与 `apt clean` 以缩小体积。
-3. **内部必须预装并验证打开**：
-   - IDE（VS Code 或 GoLand，直接打开 `/home/user/oj-microservices` 项目目录）；
+3. **内部必须预装并验证**：
+   - IDE（VS Code 或 GoLand，直接打开项目目录 `oj-microservices`）；
    - Go 1.22+、Python 3.11+、Git；
-   - Docker Engine & Docker Compose，且**提前把所有镜像 `build` / `pull` 进本地镜像缓存**（保证离线或断网演示时 `docker compose up -d` 1 分钟内就能拉起）；
-   - 桌面或项目根目录放好一份 `云端部署配置与截图文档.pdf/.md`。
+   - Docker Engine & Docker Compose，且**提前把所有镜像 `build` / `pull` 进本地缓存**；
+   - 将虚拟机 `.env` 中的 `LLM_MOCK_MODE=true`（保证断网评估环境下演示 AI Agent 不报错），并验证离线执行完整启动命令可一键拉起：
+     ```bash
+     docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d
+     ```
+   - 桌面或项目根目录放好一份《云端部署配置与截图文档》。
 
 ---
 
 ## 4. 15 分钟演示录屏脚本（武瑷恬主责，对应第 8 页与第 14 页要求）
 
-课程规定录屏必须控制在 **15 分钟左右**，且**必须覆盖以下 4 个环节**（建议按时间分配提前排练）：
+课程规定录屏时长控制在 **15 分钟左右**，且**必须覆盖以下 4 个环节**：
 
 1. **【00:00 - 03:00】源代码结构与打包编译**：
    - 展示 `oj-microservices` 整体目录树及 Go/Python 四大微服务源码包结构；
-   - 终端演示 Go 服务编译（`go build` / `go test ./...`）和 Python 单元测试（`pytest`）。
+   - 终端演示 Go 服务编译（`go test ./...`）和 Python 单元测试（`pytest -v`）。
 2. **【03:00 - 06:30】Docker 镜像生成与 SWR 发布**：
    - 展示各微服务的 `Dockerfile`（突出多阶段构建与非 root 安全配置）；
    - 现场执行 `docker build` 构建镜像，展示镜像大小，并执行 `docker push` 推送到华为云 SWR，打开华为云 SWR 网页刷新确认镜像已入库。
@@ -100,6 +118,6 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
    - 点击 **AI Debug 诊断**：录下前端实时流式显示 Agent 调用 `get_submission_context` 拿错因、生成筛法代码并调用 `run_dry_judge` 在沙箱实测耗时，最后复制优化代码重新提交变成 `AC`；
    - 演示死循环/编译错误（`CE`）的正确识别。
 4. **【11:30 - 15:00】本地/云端部署、扩容与容错管理**：
-   - 打开 Nacos 控制台展示 4 个异构服务均健康在线；打开 RabbitMQ 控制台展示队列消息；
-   - 终端执行 `--scale judge-worker=3`（或在华为云 ECS-2 展示多副本运行），刷新 Nacos 看到 `judge-worker` 变为 3 个实例；
-   - 执行 `docker stop oj-ai-agent`，在前端点 AI 诊断展示网关快速熔断提示，同时重新提交一道题证明主判题链路完全正常（最后 `docker start oj-ai-agent` 恢复）。
+   - 打开 Nacos 控制台展示 4 个异构服务均健康在线；打开 RabbitMQ 控制台展示队列与消费者数量；
+   - 终端执行 `--scale judge-worker=3`（本地网络 Nacos 可直接看到 3 个独立实例；云端双机模式下可在 `docker compose ps` 和 RabbitMQ Consumers 页看到 3 个并发消费者，Nacos 中由 `judge-lb` 对外暴露 `ECS2_PRIVATE_IP:8083`）；
+   - 执行 `docker stop oj-ai-agent`，在前端点 AI 诊断展示网关快速熔断提示（`50301`），同时重新提交一道题证明主判题链路完全正常（最后 `docker start oj-ai-agent` 恢复）。

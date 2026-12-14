@@ -1,5 +1,6 @@
 services:
   gateway-auth:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}gateway-auth:${IMAGE_TAG:-v1.0}
     build:
       context: ../services/gateway-auth
       dockerfile: Dockerfile
@@ -10,6 +11,7 @@ services:
     environment:
       SERVICE_NAME: gateway-auth
       SERVICE_PORT: 8080
+      REGISTER_IP: ${ECS1_REGISTER_IP:-}
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     networks:
@@ -17,6 +19,7 @@ services:
     mem_limit: 256m
 
   problem-submission:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}problem-submission:${IMAGE_TAG:-v1.0}
     build:
       context: ../services/problem-submission
       dockerfile: Dockerfile
@@ -27,6 +30,7 @@ services:
     environment:
       SERVICE_NAME: problem-submission
       SERVICE_PORT: 8081
+      REGISTER_IP: ${ECS1_REGISTER_IP:-}
     ports:
       - "${PROBLEM_SERVICE_PORT:-8081}:8081"
     networks:
@@ -34,6 +38,7 @@ services:
     mem_limit: 256m
 
   ai-agent:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}ai-agent:${IMAGE_TAG:-v1.0}
     build:
       context: ../services/ai-agent
       dockerfile: Dockerfile
@@ -44,6 +49,7 @@ services:
     environment:
       SERVICE_NAME: ai-agent
       SERVICE_PORT: 8082
+      REGISTER_IP: ${ECS1_REGISTER_IP:-}
     ports:
       - "${AI_AGENT_SERVICE_PORT:-8082}:8082"
     networks:
@@ -51,6 +57,7 @@ services:
     mem_limit: 512m
 
   judge-worker:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}judge-worker:${IMAGE_TAG:-v1.0}
     build:
       context: ../services/judge-worker
       dockerfile: Dockerfile
@@ -72,13 +79,14 @@ services:
       - no-new-privileges:true
 
   frontend:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}frontend:${IMAGE_TAG:-v1.0}
     build:
       context: ../frontend
       dockerfile: Dockerfile
     container_name: oj-frontend
     restart: unless-stopped
     ports:
-      - "3000:80"
+      - "${FRONTEND_PORT:-3000}:80"
     depends_on:
       - gateway-auth
     networks:

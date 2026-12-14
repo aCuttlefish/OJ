@@ -3,9 +3,10 @@ services:
     image: opengauss/opengauss:5.0.0
     container_name: oj-opengauss
     restart: unless-stopped
+    privileged: true
     shm_size: 1g
     environment:
-      GS_PASSWORD: ${GS_PASSWORD:-OjPass@2026}
+      GS_PASSWORD: ${OPENGAUSS_PASSWORD:-OjPass@2026}
       GS_USERNAME: ${OPENGAUSS_USER:-oj_user}
       GS_DB: ${OPENGAUSS_DB:-oj_db}
     ports:
@@ -16,17 +17,24 @@ services:
     networks:
       - oj-net
     healthcheck:
-      test: ["CMD-SHELL", "su - omm -c 'gsql -d postgres -c \"SELECT 1;\"' >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "su - omm -c 'gsql -d ${OPENGAUSS_DB:-oj_db} -c \"SELECT 1 FROM problems LIMIT 1;\"' >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 30s
+      start_period: 35s
 
   redis:
     image: redis:7-alpine
     container_name: oj-redis
     restart: unless-stopped
-    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: >
+      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
+        exec redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD";
+      else
+        exec redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru;
+      fi'
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
@@ -34,7 +42,7 @@ services:
     networks:
       - oj-net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
       interval: 10s
       timeout: 5s
       retries: 5

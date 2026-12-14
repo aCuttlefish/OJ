@@ -6,16 +6,20 @@
 
 ## 1. 服务拓扑与通信基准
 
-| 服务名（Nacos 服务名） | 责任人 | 语言 | 容器端口 | 对外暴露 | 说明 |
+| 服务名（Nacos 服务名） | 责任人 | 语言 | 容器内部监听端口 (`SERVICE_PORT`) | 对外宿主机映射 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `gateway-auth` | 陈宏伟 | Go | `8080` | 是 | 统一 API 网关与用户认证 |
+| `gateway-auth` | 陈宏伟 | Go | `8080` | 是（`${GATEWAY_PORT:-8080}`） | 统一 API 网关与用户认证 |
 | `problem-submission` | 彭启诚 | Go | `8081` | 仅内部/调试 | 题库、提交与数据库服务 |
 | `ai-agent` | 武瑷恬 | Python | `8082` | 仅内部/调试 | AI Debug Agent 与 SSE 编排 |
-| `judge-worker` | 刘罡甫 | Python | `8083` | **禁止宿主机映射** | 弹性判题沙箱（支持多副本扩容） |
+| `judge-worker` | 刘罡甫 | Python | `8083` | **禁止直接映射宿主机端口** | 弹性判题沙箱（支持多副本扩容；云端 ECS-2 由 `judge-lb` 代理 `8083`） |
 
 - **Docker 网络**：`oj-net`（bridge）
-- **Nacos 配置**：`NACOS_NAMESPACE=public`，`NACOS_GROUP=DEFAULT_GROUP`
+- **Nacos 配置**：
+  - `NACOS_GROUP=DEFAULT_GROUP`
+  - `NACOS_NAMESPACE` **默认为空字符串 `""`**（Nacos 2.x 默认 `public` 命名空间的真实 ID 为 `""`；各服务代码若读到 `"public"` 必须自动转换为 `""`）。
+  - `REGISTER_IP`：可选环境变量；非空时优先作为注册到 Nacos 的实例 IP（华为云双机场景使用）。
 - **服务发现双模式**：所有服务支持 `DISCOVERY_MODE=nacos|static`。当为 `static` 时，直接使用环境变量 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`、`JUDGE_SERVICE_URL`。
+- **端口读取规则**：所有微服务进程内部固定监听 `SERVICE_PORT`（默认对应上表容器端口），禁止读取 `GATEWAY_PORT`/`PROBLEM_SERVICE_PORT` 等宿主机映射变量作为监听端口。
 
 ---
 
@@ -36,24 +40,28 @@
 
 | `code` | HTTP 状态码 | 含义 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| `0` | `200` / `201` / `202` | 成功 | 正常业务响应 |
-| `40001` | `400` | 参数校验失败 | 缺少必填字段、不支持的语言、代码超长 |
+| `0` | `200` / `201` / `202` | 成功 | 正常业务响应（包含 `dry-run` 沙箱正常运行完毕后返回的业务判题状态） |
+| `40001` | `400` | 参数校验失败 | 缺少必填字段、不支持的语言、代码超长、FastAPI 参数校验失败 |
 | `40101` | `401` | 未认证或令牌无效 | 缺少 Bearer Token、JWT 过期或签名错误 |
-| `40301` | `403` | 权限不足 | 非管理员调用建题接口、外部请求 `/internal/*`、内部令牌错误 |
+| `40301` | `403` | 权限不足 | 非管理员建题、查看/诊断他人提交、外部请求 `/internal/*`、内部令牌错误 |
 | `40401` | `404` | 资源不存在 | 题目 ID 或提交记录 ID 不存在 |
 | `40901` | `409` | 资源冲突/重复操作 | 用户名已存在、命中 `Idempotency-Key` 重复提交 |
 | `42901` | `429` | 请求过于频繁 | 触发网关令牌桶限流 |
 | `50001` | `500` | 服务内部错误 | 数据库/MQ 异常 |
-| `50301` | `503` | 下游服务不可用/已熔断 | 熔断器打开（如 `ai-agent` 不可达） |
-| `50302` | `503` | LLM 超时或降级 | 大模型 API 超时或限流时返回降级提示 |
+| `50301` | `503` | 下游服务不可用/已熔断 | 网关熔断器打开（如 `ai-agent` 宕机或不可达） |
+| `50302` | `503` / SSE `error` / `200`(non-stream) | LLM 超时或降级 | `ai-agent` 内部捕获云端大模型超时/限流后触发规则降级 |
 
 ---
 
 ## 3. 安全认证与内部透传 Header
 
-1. **JWT 规范**（`gateway-auth` 签发与校验）：
-   - 算法：`HS256`，密钥读取 `JWT_SECRET`
-   - Claims 字段：
+1. **预置演示账号**：
+   - `admin` / `Admin@2026`（`role: "admin"`）
+   - `student1` / `Student@2026`（`role: "user"`）
+   - 数据库初始化脚本写入哨兵值 `__SEED_ON_BOOT__`，由 `gateway-auth` 启动时幂等替换为标准 `bcrypt($2a$10$)` 哈希。
+2. **JWT 规范**（`gateway-auth` 签发与校验）：
+   - 算法：`HS256`，密钥读取 `JWT_SECRET`，有效期读取 `JWT_EXPIRE_HOURS`（默认 `24` 小时）。
+   - Claims 字段（Go 端请使用自定义 Struct 定义 `Sub int64`、`Username string`、`Role string`、`Exp int64`，避免和标准 `RegisteredClaims.Subject` 字符串类型冲突）：
      ```json
      {
        "sub": 2,
@@ -62,15 +70,17 @@
        "exp": 1765800000
      }
      ```
-     （`role` 取值为 `"user"` 或 `"admin"`，有效期默认 24 小时）
-2. **网关向下游转发时必须注入以下 Header**（并覆盖外部伪造的同名 Header）：
-   - `X-User-Id`: 字符串形式的数字 ID（如 `"2"`）
-   - `X-Username`: 用户名（如 `"student1"`）
-   - `X-User-Role`: `"user"` 或 `"admin"`
-   - `X-Request-Id`: UUID 链路追踪 ID（若客户端未传则由网关生成）
-3. **内部服务鉴权**：
+3. **网关 Header 清洗与注入**：
+   - 在**所有路由（包括免鉴权的公开路由）**进入代理前，`gateway-auth` 必须先剥离客户端可能伪造的 `X-User-Id`、`X-Username`、`X-User-Role`、`X-Internal-Token`；
+   - 免鉴权路由必须严格按 **`Method + Path`** 匹配（例如仅放行 `GET /api/v1/problems`，绝不能放行 `POST /api/v1/problems`）；
+   - 鉴权通过后注入：
+     - `X-User-Id`: 字符串形式的数字 ID（如 `"2"`）
+     - `X-Username`: 用户名（如 `"student1"`）
+     - `X-User-Role`: `"user"` 或 `"admin"`
+     - `X-Request-Id`: UUID 链路追踪 ID（若客户端未传则由网关生成）
+4. **内部服务鉴权**：
    - 所有 `/internal/v1/*` 接口必须校验请求头 `X-Internal-Token` 是否等于环境变量 `INTERNAL_API_TOKEN`，不匹配直接返回 HTTP `403` + `code: 40301`。
-   - `gateway-auth` 必须拦截所有外部发往 `/internal/*` 的路径，直接拒绝并返回 `40301`。
+   - `gateway-auth` 必须拦截所有外部发往 `/internal/*` 的路径，直接拒绝并返回 HTTP `403` + `code: 40301`。
 
 ---
 
@@ -155,9 +165,34 @@
       "request_id": "..."
     }
     ```
-- **提交历史列表**：`GET /api/v1/submissions?problem_id=1&page=1&page_size=20`（需 JWT，默认返回当前用户的提交）
-  - Response (`200`): `{ "code": 0, "message": "ok", "data": { "items": [...], "total": 12 }, "request_id": "..." }`
-- **单条提交状态详情**：`GET /api/v1/submissions/:id`（需 JWT）
+- **提交历史列表**：`GET /api/v1/submissions?problem_id=1&page=1&page_size=20`（需 JWT，仅返回当前用户 `X-User-Id` 的提交；`page` 默认 `1`，`page_size` 默认 `20` 且上限 `100`）
+  - Response (`200`):
+    ```json
+    {
+      "code": 0,
+      "message": "ok",
+      "data": {
+        "items": [
+          {
+            "id": 1001,
+            "problem_id": 1,
+            "problem_title": "A + B Problem",
+            "language": "python",
+            "status": "AC",
+            "time_ms": 28,
+            "memory_kb": 13200,
+            "passed_cases": 5,
+            "total_cases": 5,
+            "created_at": "2026-12-14T12:00:00Z"
+          }
+        ],
+        "total": 12
+      },
+      "request_id": "..."
+    }
+    ```
+- **单条提交状态详情**：`GET /api/v1/submissions/:id`（需 JWT；服务端须校验 `submission.user_id == X-User-Id || X-User-Role == "admin"`，否则返回 `40301`）
+  - 注意：`failed_case.case_index` 为 **1-based** 编号（从 `1` 开始）；当无失败用例（如 `PENDING`/`JUDGING`/`AC`/`CE`）时，`failed_case` 固定返回 `null`。
   - Response (`200`):
     ```json
     {
@@ -190,8 +225,8 @@
 
 ### 5.3 AI Debug Agent 模块（`gateway-auth` 转发至 `ai-agent :8082`）
 
-- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT）
-  - Request:
+- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT；服务端拉取提交上下文后须校验 `submission.user_id == X-User-Id || X-User-Role == "admin"`，否则返回 `40301`）
+  - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`）:
     ```json
     {
       "submission_id": 1001,
@@ -205,7 +240,7 @@
     data: {"tool": "get_submission_context", "args": {"submission_id": 1001}}
 
     event: tool_result
-    data: {"tool": "get_submission_context", "summary": "获取到第5题提交，状态为 TLE，耗时 2005ms"}
+    data: {"tool": "get_submission_context", "summary": "获取到第5题提交，状态为 TLE，耗时 1005ms"}
 
     event: tool_call
     data: {"tool": "run_dry_judge", "args": {"language": "python", "stdin": "100000\n"}}
@@ -219,8 +254,11 @@
     event: done
     data: {"cached": false, "mock": false}
     ```
-    如遇错误或超时降级，输出 `event: error` 后跟标准 JSON 错误对象并结束流。
-  - 当 `stream: false` 时，返回标准 JSON 信封：
+  - **LLM 超时/限流降级协议（冻结）**：
+    - 当 `stream: true` 时：`ai-agent` 先发送至少一条 `event: token` 输出基于 `failed_case`/`error_output` 拼装的规则化诊断摘要，随后发送 `event: error`（`{"code": 50302, "message": "LLM服务超时或限流，已返回基础错因分析", "degraded": true}`）并关闭流。
+    - 当 `stream: false` 时：返回 HTTP `200` + `{ "code": 50302, "message": "llm degraded", "data": { "analysis": "...", "suggested_code": "", "tool_trace": [...], "cached": false, "mock": false, "degraded": true }, "request_id": "..." }`。
+    - 若 `ai-agent` 本身宕机未返回响应头，由 `gateway-auth` 熔断器直接返回 HTTP `503` + `{"code": 50301, ...}`。
+  - 正常 `stream: false` 返回标准 JSON 信封：
     ```json
     {
       "code": 0,
@@ -233,7 +271,8 @@
           { "tool": "run_dry_judge", "status": "ok", "time_ms": 48 }
         ],
         "cached": false,
-        "mock": false
+        "mock": false,
+        "degraded": false
       },
       "request_id": "..."
     }
@@ -265,10 +304,46 @@
      ```
 2. **拉取完整提交上下文（供 `ai-agent` 工具调用使用）**：
    `GET /internal/v1/submissions/:id/detail`
-   - Response (`200`): 在公开提交详情基础上补充 `problem_title`、`problem_description`、`input_desc`、`output_desc`。
+   - Response (`200`，扁平结构，包含题目限制供 `run_dry_judge` 使用):
+     ```json
+     {
+       "code": 0,
+       "message": "ok",
+       "data": {
+         "id": 1001,
+         "user_id": 2,
+         "problem_id": 5,
+         "problem_title": "Count Primes（区间质数统计）",
+         "problem_description": "...",
+         "input_desc": "...",
+         "output_desc": "...",
+         "samples": [{ "input": "10\n", "output": "4\n" }],
+         "time_limit_ms": 1000,
+         "memory_limit_mb": 256,
+         "language": "python",
+         "code": "...",
+         "status": "TLE",
+         "time_ms": 1005,
+         "memory_kb": 14320,
+         "passed_cases": 5,
+         "total_cases": 6,
+         "error_output": "",
+         "failed_case": {
+           "case_index": 6,
+           "input": "200000\n",
+           "expected": "17984",
+           "actual": ""
+         }
+       },
+       "request_id": "..."
+     }
+     ```
 3. **回写判题状态与结果（供 `judge-worker` 使用）**：
    `PUT /internal/v1/submissions/:id/status`
-   - Request:
+   - **部分更新规则（冻结）**：
+     - 当请求体 `"status": "JUDGING"` 时，仅更新数据库的 `status = 'JUDGING'` 与 `updated_at`，**禁止覆盖 `total_cases`、`passed_cases` 等已有字段**，且**禁止写入 Redis 缓存**；
+     - 当进入终态（`AC`/`WA`/`TLE`/`RE`/`CE`/`SE`）时，更新所有结果字段；若 `failed_case` 为 `null` 或省略，数据库 `failed_case_json` 存 `""`（查询层遇到 `""` 跳过 `json.Unmarshal` 直接返回 `"failed_case": null`），并将终态结果写入 Redis `oj:submission:{id}`。
+   - Request（终态示例）:
      ```json
      {
        "status": "WA",
@@ -291,6 +366,8 @@
 
 1. **沙箱试运行接口（供 `ai-agent` 验证生成用例或修复代码）**：
    `POST /internal/v1/judge/dry-run`
+   - 字段规则：`expected_output` 可选（未传、`null` 或空字符串 `""` 时均跳过输出比对，只要进程退出码为 `0` 即返回 `AC`）；`time_limit_ms` 可选（默认读 `JUDGE_DEFAULT_TIME_MS=2000`）；`memory_limit_mb` 可选（默认读 `JUDGE_DEFAULT_MEMORY_MB=256`）。
+   - 状态码规则：无论被测代码跑出 `AC`、`WA`、`TLE`、`RE` 还是 `CE`，接口均返回 **HTTP `200` + `code: 0`**，实际判题结论在 `data.status`，编译或运行报错在 `data.stderr`。
    - Request:
      ```json
      {
@@ -317,15 +394,15 @@
        "request_id": "..."
      }
      ```
-     （若未传 `expected_output`，只要成功运行退出码为 0 即返回 `AC` 与实际 `stdout`）
 
 ---
 
 ## 7. RabbitMQ 消息契约
 
-- **Exchange**：`oj.judge.exchange`（type: `direct`, `durable: true`）
-- **Queue**：`oj.judge.queue`（`durable: true`）
+- **Exchange**：`oj.judge.exchange`（`type="direct"`, `durable=True`, `auto_delete=False`, `arguments=None`）
+- **Queue**：`oj.judge.queue`（`durable=True`, `auto_delete=False`, `exclusive=False`, `arguments=None`）
 - **Routing Key**：`judge.task`
+  *(两端 Go/Python 声明时必须严格使用上述完全一致的参数，禁止额外附加死信参数以免触发 `406 PRECONDITION_FAILED`)*
 - **Message Body (JSON, UTF-8)**：
   ```json
   {
@@ -352,7 +429,7 @@
 | `oj:submission:{id}` | 已达终态的提交结果缓存 | `120s` | `problem-submission` |
 | `oj:idem:{user_id}:{key}` | 防重复提交幂等锁 | `30s` | `problem-submission` |
 | `oj:ratelimit:{user_id}:{route_key}` | 网关用户级限流窗口 | `60s` | `gateway-auth` |
-| `oj:ai:cache:{sha256}` | 相同代码与问题诊断结果缓存 | `3600s` | `ai-agent` |
+| `oj:ai:cache:{sha256}` | 相同代码与问题诊断结果缓存（仅终态写入） | `3600s` | `ai-agent` |
 
 ---
 

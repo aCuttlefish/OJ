@@ -4,6 +4,8 @@
 -- 说明:
 --   1. 在 OpenGauss 容器初始化阶段自动执行，或在目标库 oj_db 下手动执行。
 --   2. JSON 字段统一使用 TEXT 存储，确保各语言驱动兼容。
+--   3. OpenGauss 5.0 不支持 PostgreSQL 9.5+ 的 ON CONFLICT 语法，必须使用
+--      原生 ON DUPLICATE KEY UPDATE NOTHING。
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS users (
@@ -50,15 +52,21 @@ CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(status);
 
 -- ============================================================================
--- 预置演示账号（密码均为明文对应的 bcrypt 哈希；彭启诚在首次初始化联调时请用 Go bcrypt 验证并按需刷新）
--- admin    / Admin@2026
--- student1 / Student@2026
+-- 预置演示账号占位行
+-- 说明:
+--   password_hash 为哨兵值 '__SEED_ON_BOOT__'，避免手写虚假 bcrypt 哈希导致登录失败。
+--   gateway-auth 服务首次启动时会自动将 '__SEED_ON_BOOT__' 替换为标准 bcrypt($2a$10$) 哈希：
+--     admin    -> Admin@2026
+--     student1 -> Student@2026
+--   同时固定 id=1 / id=2，保证测试与外键引用稳定。
 -- ============================================================================
-INSERT INTO users (username, password_hash, role)
+INSERT INTO users (id, username, password_hash, role)
 VALUES
-    ('admin', '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy', 'admin'),
-    ('student1', '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', 'user')
-ON CONFLICT (username) DO NOTHING;
+    (1, 'admin', '__SEED_ON_BOOT__', 'admin'),
+    (2, 'student1', '__SEED_ON_BOOT__', 'user')
+ON DUPLICATE KEY UPDATE NOTHING;
+
+SELECT setval('users_id_seq', COALESCE((SELECT MAX(id) FROM users), 1), true);
 
 -- ============================================================================
 -- 预置 5 道经典算法题（覆盖基础验证、边界溢出、栈匹配、DP、时间复杂度 TLE -> AI 优化演示）
@@ -85,7 +93,7 @@ VALUES
     '第一行输入两个整数 N 和 target（2 <= N <= 10000）。第二行输入 N 个以空格分隔的整数。',
     '输出两个整数 i 和 j（i < j），以空格分隔。',
     '[{"input":"4 9\n2 7 11 15\n","output":"0 1\n"},{"input":"3 6\n3 2 4\n","output":"1 2\n"}]',
-    '[{"input":"4 9\n2 7 11 15\n","output":"0 1\n"},{"input":"3 6\n3 2 4\n","output":"1 2\n"},{"input":"2 6\n3 3\n","output":"0 1\n"},{"input":"5 -8\n-1 -2 -3 -4 -5\n","output":"2 4\n"},{"input":"6 100\n10 20 30 40 60 90\n","output":"3 4\n"}]',
+    '[{"input":"4 9\n2 7 11 15\n","output":"0 1\n"},{"input":"3 6\n3 2 4\n","output":"1 2\n"},{"input":"2 6\n3 3\n","output":"0 1\n"},{"input":"5 -8\n-1 -2 -3 -4 -5\n","output":"2 4\n"},{"input":"6 100\n10 20 30 40 60 95\n","output":"3 4\n"}]',
     2000,
     256
 ),
@@ -125,7 +133,18 @@ VALUES
     1000,
     256
 )
-ON CONFLICT (id) DO NOTHING;
+ON DUPLICATE KEY UPDATE NOTHING;
 
 -- 同步自增序列，避免管理员后续新增题目时主键冲突
 SELECT setval('problems_id_seq', COALESCE((SELECT MAX(id) FROM problems), 1), true);
+
+-- ============================================================================
+-- 权限授予：OpenGauss 容器初始化脚本默认以超管 omm 执行，必须显式将表、序列
+-- 和 Schema 权限授予业务用户 oj_user，否则应用连接会报 permission denied。
+-- ============================================================================
+GRANT ALL PRIVILEGES ON DATABASE oj_db TO oj_user;
+GRANT USAGE, CREATE ON SCHEMA public TO oj_user;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO oj_user;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO oj_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO oj_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO oj_user;

@@ -23,7 +23,7 @@
 | 陈宏伟 | `feat/gateway-chw` | `services/gateway-auth/`、`frontend/`、`docs/01-requirements.md`、`docs/02-architecture.md` | `docs/tasks/task-1-chenhongwei-gateway.md` |
 | 彭启诚 | `feat/problem-pqc` | `services/problem-submission/`、`deploy/sql/`、`deploy/docker-compose.infra.yml` | `docs/tasks/task-2-pengqicheng-problem.md` |
 | 武瑷恬 | `feat/agent-wat` | `services/ai-agent/` | `docs/tasks/task-3-wuaitian-ai-agent.md` |
-| 刘罡甫 | `feat/judge-lgf` | `services/judge-worker/`、`deploy/docker-compose.app.yml`、`deploy/docker-compose.judge-node.yml`、`deploy/prometheus/`、`docs/04-evaluation-plan.md` | `docs/tasks/task-4-liugangfu-judge-deploy.md` |
+| 刘罡甫 | `feat/judge-lgf` | `services/judge-worker/`、`deploy/docker-compose.app.yml`、`deploy/docker-compose.judge-node.yml`、`deploy/prometheus/`、`deploy/nginx/`、`deploy/locust/`、`docs/04-evaluation-plan.md`、`docs/05-deployment-guide.md` | `docs/tasks/task-4-liugangfu-judge-deploy.md` |
 
 **禁止越界修改其他成员负责的 `services/*` 目录。**
 
@@ -32,11 +32,15 @@
 ## 3. 冻结技术参数速查（写代码前必须核对）
 
 1. **Docker 网络名**：`oj-net`
-2. **Nacos 注册服务名**（Group: `DEFAULT_GROUP`, Namespace: `public`）：
-   - `gateway-auth` (`:8080`)
-   - `problem-submission` (`:8081`)
-   - `ai-agent` (`:8082`)
-   - `judge-worker` (`:8083`)
+2. **Nacos 注册服务名与监听端口**：
+   - Group：`DEFAULT_GROUP`
+   - Namespace：`NACOS_NAMESPACE` **默认为空字符串 `""`**（Nacos 2.x 默认 `public` 命名空间的真实 `namespaceId` 为 `""`，若环境变量误填 `"public"`，各服务代码必须将其规范化为 `""`）。
+   - 服务名与容器内部固定监听端口（读取环境变量 `SERVICE_PORT`，切勿读取宿主机映射变量 `GATEWAY_PORT`/`PROBLEM_SERVICE_PORT` 等）：
+     - `gateway-auth`（`8080`）
+     - `problem-submission`（`8081`）
+     - `ai-agent`（`8082`）
+     - `judge-worker`（`8083`）
+   - 若环境变量 `REGISTER_IP` 非空，向 Nacos 注册时优先使用 `REGISTER_IP` 作为实例 IP；否则自动探测本地/容器网络 IP。
    - 所有服务必须支持环境变量 `DISCOVERY_MODE=nacos|static`，当为 `static` 时使用 `PROBLEM_SERVICE_URL` / `AI_AGENT_SERVICE_URL` / `JUDGE_SERVICE_URL` 直连，方便本地脱离 Nacos 单测。
 3. **统一 JSON 响应信封**：
    ```json
@@ -44,7 +48,7 @@
    ```
 4. **判题状态枚举（严格大写）**：`PENDING`, `JUDGING`, `AC`, `WA`, `TLE`, `RE`, `CE`, `SE`
 5. **支持语言枚举（严格小写）**：`python`, `cpp`
-6. **RabbitMQ**：Exchange=`oj.judge.exchange`（direct, durable），Queue=`oj.judge.queue`（durable），RoutingKey=`judge.task`
+6. **RabbitMQ**：Exchange=`oj.judge.exchange`（`direct`, `durable=true`, `auto_delete=false`），Queue=`oj.judge.queue`（`durable=true`, `auto_delete=false`, `exclusive=false`），RoutingKey=`judge.task`
 7. **内部接口鉴权**：所有 `/internal/v1/*` 接口必须校验请求头 `X-Internal-Token == INTERNAL_API_TOKEN`；网关必须拦截外部对 `/internal/*` 的访问并返回 `40301`。
 8. **可观测性端点**：4 个服务都必须实现 `GET /health`（返回服务名和依赖状态）和 `GET /metrics`（Prometheus text 格式）。
 
@@ -58,7 +62,7 @@
 2. **生产级 `Dockerfile`**：
    - Go 服务采用多阶段构建（`golang:1.22-alpine` -> `alpine:3.19` 或 `scratch`），镜像体积尽量控制在 30MB 左右；
    - Python 服务采用 `python:3.11-slim`，显式创建非 root 用户（尤其是 `judge-worker`），清理缓存减少层体积；
-   - 必须保证在无外网代理或配置国内镜像源时可稳定构建（可在注释或 build-arg 中预留 `GOPROXY` / `PIP_INDEX_URL`）。
+   - 必须保证在无外网代理或配置国内镜像源时可稳定构建（预留 `GOPROXY` / `PIP_INDEX_URL` build-arg）。
 3. **自动化测试**：
    - Go 服务：`go test ./...` 通过（核心路由、鉴权、幂等、状态机等）；
    - Python 服务：`pytest` 通过（包含 LLM Mock 模式下的 Agent 闭环测试，或沙箱 AC/WA/TLE/RE/CE 用例测试）。
@@ -69,9 +73,15 @@
 
 ---
 
-## 5. 代码与安全规范
+## 5. 代码、环境变量与健壮性规范
 
-- **严禁硬编码密钥**：`JWT_SECRET`、`INTERNAL_API_TOKEN`、`OPENGUASS_DSN`/`DB_PASSWORD`、`LLM_API_KEY`、`RABBITMQ_URL`、`REDIS_ADDR` 一律从环境变量读取。
+- **严禁硬编码密钥与地址，环境变量名严格对齐 `.env.example`**：
+  - OpenGauss：`OPENGAUSS_HOST`、`OPENGAUSS_PORT`、`OPENGAUSS_DB`、`OPENGAUSS_USER`、`OPENGAUSS_PASSWORD`
+  - Redis：`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DB`
+  - RabbitMQ：`RABBITMQ_HOST`、`RABBITMQ_PORT`、`RABBITMQ_USER`、`RABBITMQ_PASSWORD`、`RABBITMQ_VHOST`
+  - 安全与模型：`JWT_SECRET`、`JWT_EXPIRE_HOURS`、`INTERNAL_API_TOKEN`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`、`LLM_TIMEOUT_SECONDS`、`LLM_MOCK_MODE`
+- **启动依赖重试（避免 Compose 并行启动时直接退出或漏注册）**：
+  - 当一键拉起 `infra + app` 时，OpenGauss 和 Nacos 往往需要 20~40s 初始化。所有服务启动连接 OpenGauss、Redis、RabbitMQ 及注册 Nacos 时必须内置**指数退避或间隔重试机制**（绝不允许因第一次连不上 Nacos 就只打一行日志并永久不注册，或直接 panic）。
 - **内存约束**：所有容器最终会跑在个人 VMware 虚拟机和 4C8G 华为云上，Go 编译产物保持轻量化，Python 避免引入体积庞大的无用科学计算包（如 torch/transformers）。
-- **优雅退出与超时控制**：所有对外 HTTP 调用必须显式设置 timeout（下游微服务一般 3~5s，LLM 流式调用按任务书设置），防止慢请求耗尽连接池。
+- **优雅退出与超时控制**：所有对外 HTTP 调用必须显式设置 timeout（下游同步接口一般 5s，AI Agent SSE 流式接口设首字节超时 `ResponseHeaderTimeout: 30s` 且不设总请求超时以免截断流式输出），退出时向 Nacos 注销实例。
 - **保留他人注释与文档**：不要随意删除已有注释和跨模块约定。

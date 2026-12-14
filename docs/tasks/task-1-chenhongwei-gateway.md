@@ -18,54 +18,61 @@
 
 ## 2. 需要实现的模块与功能
 
-### 2.1 `services/gateway-auth`（Go 1.22 + Gin，端口 `8080`）
+### 2.1 `services/gateway-auth`（Go 1.22 + Gin，容器内监听 `SERVICE_PORT=8080`）
 
-1. **统一响应与链路 ID 中间件**：
+1. **配置读取与启动依赖重试**：
+   - 监听端口固定读取 `SERVICE_PORT`（默认 `8080`）；OpenGauss 连接读取 `OPENGAUSS_HOST/PORT/DB/USER/PASSWORD`，Redis 读取 `REDIS_HOST/PORT/PASSWORD/DB`。
+   - 启动时对 OpenGauss、Redis、Nacos 必须内置重试等待逻辑，防止 Compose 并行拉起时因底座尚未就绪而直接退出或漏注册。
+2. **统一响应与链路 ID 中间件**：
    - 自动读取或生成 UUID 作为 `X-Request-Id`，所有本地响应必须返回标准 JSON 信封 `{ "code": 0, "message": "ok", "data": ..., "request_id": "..." }`。
-   - 记录请求耗时并暴露 `GET /metrics`（Prometheus 格式：`http_requests_total`、`http_request_duration_seconds`）和 `GET /health`。
-2. **用户认证模块**（直连 OpenGauss `users` 表）：
+   - 暴露 `GET /health` 和 `GET /metrics`（Prometheus 格式：`http_requests_total`、`http_request_duration_seconds`）。
+3. **用户认证模块 & 启动默认账号初始化**（直连 OpenGauss `users` 表）：
+   - **启动幂等 Seeder**：服务连上 OpenGauss 后，检查 `users` 表中 `password_hash = '__SEED_ON_BOOT__'` 的预置行，自动用标准 `bcrypt`（`cost=10`）写入真实哈希：`admin -> Admin@2026`、`student1 -> Student@2026`。
    - `POST /api/v1/auth/register`：校验用户名长度、使用 `bcrypt` 加密密码写入 OpenGauss，默认 `role = "user"`；用户名冲突返回 `40901`。
-   - `POST /api/v1/auth/login`：校验密码，签发 `HS256` JWT（Claims 必须包含 `sub`、`username`、`role`、`exp`，有效期 24 小时，密钥读 `JWT_SECRET`）。
+   - `POST /api/v1/auth/login`：校验密码，签发 `HS256` JWT（使用自定义 Go Struct Claims：`Sub int64`、`Username string`、`Role string`、`Exp int64`，密钥读 `JWT_SECRET`，有效期读 `JWT_EXPIRE_HOURS` 默认 `24`）。
    - `GET /api/v1/auth/me`：需 JWT，返回当前用户信息。
-3. **JWT 鉴权与内部路径隔离中间件**：
-   - 对 `/api/v1/auth/register`、`/api/v1/auth/login`、`GET /api/v1/problems`、`GET /api/v1/problems/:id`、`/health`、`/metrics` 放行；其余 `/api/v1/*` 必须校验 `Authorization: Bearer <token>`，失败返回 HTTP `401` + `code: 40101`。
-   - 校验通过后，覆盖并注入下游请求头：`X-User-Id`、`X-Username`、`X-User-Role`、`X-Request-Id`。
+4. **JWT 鉴权、Header 清洗与内部路径隔离中间件**：
+   - **全路由 Header 清洗**：在进入下游代理前（包括免鉴权路由），必须先剥离客户端可能伪造的 `X-User-Id`、`X-Username`、`X-User-Role`、`X-Internal-Token`！
+   - **严格按 `Method + Path` 匹配放行**：仅放行 `POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`GET /api/v1/problems`、`GET /api/v1/problems/:id`、`GET /health`、`GET /metrics`（切勿误放行 `POST /api/v1/problems`）。其余 `/api/v1/*` 必须校验 `Authorization: Bearer <token>`，失败返回 HTTP `401` + `code: 40101`。
+   - 校验通过后注入：`X-User-Id`、`X-Username`、`X-User-Role`、`X-Request-Id`。
    - **安全隔离**：任何从外部打向 `/internal/*` 的请求直接拒绝，返回 HTTP `403` + `code: 40301`。
-4. **限流中间件（基于 Redis 计数/令牌桶）**：
-   - 对 `POST /api/v1/submissions` 与 `POST /api/v1/ai/diagnose` 按 `user_id` 限流（例如每分钟 20 次提交、每分钟 10 次 AI 诊断，Redis Key 用 `oj:ratelimit:{user_id}:{route_key}`），超限返回 HTTP `429` + `code: 42901`；若 Redis 暂时不可达可优雅降级为本地内存限流或放行并记日志。
-5. **Nacos 服务发现 + 动态反向代理 + 熔断器**：
+5. **限流中间件（基于 Redis 滑动/计数窗口）**：
+   - 对 `POST /api/v1/submissions` 与 `POST /api/v1/ai/diagnose` 按 `user_id` 限流，上限分别读取环境变量 `RATE_LIMIT_SUBMIT_PER_MIN`（默认 `20`）和 `RATE_LIMIT_AI_PER_MIN`（默认 `10`），Redis Key 用 `oj:ratelimit:{user_id}:{route_key}`，超限返回 HTTP `429` + `code: 42901`；若 Redis 暂时不可达可优雅降级为本地限流或放行并记日志。
+6. **Nacos 服务发现 + 动态反向代理 + 熔断器**：
    - 支持 `DISCOVERY_MODE=nacos|static`：
-     - `nacos` 模式：将 `gateway-auth` 注册到 Nacos，并订阅 `problem-submission` 与 `ai-agent` 的健康实例列表，轮询负载均衡；
+     - `nacos` 模式：把 `NACOS_NAMESPACE` 中的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP`（若非空）注册 `gateway-auth`，订阅 `problem-submission` 与 `ai-agent` 健康实例列表并轮询均衡；
      - `static` 模式：直接使用 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`。
-   - **路由规则**：
-     - `/api/v1/problems*`、`/api/v1/submissions*` -> `problem-submission`
-     - `/api/v1/ai/*` -> `ai-agent`
-   - **熔断器（使用 `github.com/sony/gobreaker`）**：
-     - 分别为 `problem-submission` 和 `ai-agent` 维护熔断器；当 `ai-agent` 连续失败 3 次（或不可达/超时）触发熔断打开（Open），后续请求直接快速返回 HTTP `503` + `code: 50301` 友好降级 JSON，不阻塞主干。
+   - **路由规则**：`/api/v1/problems*`、`/api/v1/submissions*` -> `problem-submission`；`/api/v1/ai/*` -> `ai-agent`。
+   - **超时与熔断（使用 `github.com/sony/gobreaker`）**：
+     - 对 `problem-submission` 设置 HTTP 请求超时 `5s`；
+     - 对 `ai-agent` 的 SSE 代理设置 `Transport.ResponseHeaderTimeout = 30s`，**禁止设置整个请求的 total `Timeout`**（避免长流式输出被强行掐断）；
+     - 分别维护熔断器，通过 `ReverseProxy` 的 `ErrorHandler` 与 `ModifyResponse` 把传输异常和 **`>= 500` 状态码**报告给 `gobreaker`（**严禁把 `4xx` 算作熔断失败**）；连续失败 3 次打开熔断（半开恢复窗口建议 `15s`），直接快速返回 HTTP `503` + `code: 50301`。
 
 ### 2.2 `frontend`（Vue 3 + Vite + Nginx，精简 3 页面）
 
-> 界面克制极简、干净清晰即可，**不要做复杂后台和花哨动画**，重点把“架构演示链路”直观展示出来：
+> 界面克制极简、干净清晰即可，重点把“架构演示链路”直观展示出来：
 1. **登录/注册弹窗或页**（提供一键填入预置账号 `student1` / `Student@2026` 和 `admin` / `Admin@2026` 的快捷按钮，方便答辩现场快速登录）。
 2. **页面 1：题目列表页**：调用 `GET /api/v1/problems`，展示 ID、标题、难度、时间/内存限制。
 3. **页面 2：做题与提交状态页**：
    - 左侧展示题干、输入输出说明、样例；
-   - 右侧提供语言选择（`python` / `cpp`）、代码编辑框（可用轻量 `<textarea>` 或 CodeMirror，保持打包轻快）、提交按钮（自动携带随机 `Idempotency-Key`）；
-   - 提交后自动每秒轮询 `GET /api/v1/submissions/:id`，用醒目标签展示 `PENDING -> JUDGING -> AC/WA/TLE/RE/CE`，并显示耗时、通过用例数和失败用例详情。
+   - 右侧提供语言选择（`python` / `cpp`）、代码编辑框、提交按钮（自动携带随机 `Idempotency-Key`）；
+   - 提交后自动每秒轮询 `GET /api/v1/submissions/:id`，展示 `PENDING -> JUDGING -> AC/WA/TLE/RE/CE`，以及耗时、通过用例数和失败用例详情（`failed_case` 为 `null` 时隐藏）。
 4. **页面 3 / 侧边栏：AI Debug Agent 流式诊断面板**：
    - 在提交非 `AC` 状态后出现“AI Debug 诊断”按钮；
-   - 使用 `fetch` 读取 `POST /api/v1/ai/diagnose` 的 SSE 流，**分别渲染 `tool_call` / `tool_result` 工具调用步骤卡片**和逐字流式输出的 `token` 分析正文（这点在答辩和录屏时非常直观！）。
+   - 使用 `fetch` 读取 `POST /api/v1/ai/diagnose`：若网关熔断返回 HTTP `503` JSON（`50301`），直接渲染熔断降级提示卡片；若正常建立 `text/event-stream`，**分别渲染 `tool_call` / `tool_result` 工具调用步骤卡片**和逐字流式输出的 `token` 正文（遇到 `event: error` 时展示降级提示）。
 5. **Nginx 配置（`frontend/nginx.conf`）**：
-   - 静态托管 `dist/`，将 `/api/` 反向代理到 `http://gateway-auth:8080`，并且针对 `/api/v1/ai/diagnose` 关闭 `proxy_buffering off;`、关闭 `gzip` 并调长 `proxy_read_timeout 120s;`。
+   - SPA 路由回退：`location / { try_files $uri $uri/ /index.html; }`；
+   - API 代理：`location /api/ { proxy_pass http://gateway-auth:8080; ... }`（**末尾不能带斜杠**，避免截断 `/api/` 前缀）；
+   - SSE 专优配置：对 `/api/v1/ai/diagnose` 额外关闭 `proxy_buffering off;`、关闭 `gzip off;`、设置 `proxy_http_version 1.1;`、`proxy_set_header Connection "";` 与 `proxy_read_timeout 120s;`。
 
 ---
 
 ## 3. 关键工程避坑提醒（务必落实）
 
 1. **Go `httputil.ReverseProxy` 代理 SSE 必须立即 Flush**：
-   - 在代理 `ai-agent` 的 `ReverseProxy` 上必须显式设置 `FlushInterval: -1`，否则浏览器收不到实时逐字流，会等 AI 全部生成完才一起弹出。
+   - 在代理 `ai-agent` 的 `ReverseProxy` 上必须显式设置 `FlushInterval: -1`，否则浏览器收不到实时逐字流。
 2. **OpenGauss 驱动兼容**：
-   - 连接 OpenGauss `users` 表时，与彭启诚对齐同一款经实测可用的 Go 驱动（建议统一测试 `pgx/v5` 或 `opengauss-connector-go-pq`），不要自己硬猜驱动。
+   - 连接 OpenGauss `users` 表时，与彭启诚对齐同一款经实测可用的 Go 驱动，不要自己硬猜驱动。
 3. **Nacos 优雅下线**：
    - 监听 `SIGINT`/`SIGTERM`，退出前调用 Nacos 注销实例，避免下线后网关把流量打到死实例。
 
@@ -81,7 +88,7 @@
 - `frontend/SOURCE_STRUCTURE.md`
 
 ### 4.2 自动化验收命令（AI 必须运行并汇报输出）
-1. `cd services/gateway-auth && go test ./...`：必须覆盖 JWT 签发验签、`/internal/*` 拦截返回 `40301`、限流触发 `42901`、下游故障触发 `gobreaker` 熔断返回 `50301`。
+1. `cd services/gateway-auth && go test ./...`：必须覆盖 JWT 签发验签、公开路由伪造 Header 清洗、`POST /api/v1/problems` 必须鉴权、`/internal/*` 拦截返回 `40301`、限流触发 `42901`、`gobreaker` 不因 `4xx` 误熔断且下游 `5xx`/断连触发 `50301`。
 2. `cd frontend && npm run build`：零报错打包出 `dist/`。
 3. Docker 构建验证：`docker build -t oj-gateway-auth:test ./services/gateway-auth` 与 `docker build -t oj-frontend:test ./frontend`。
 
@@ -90,8 +97,8 @@
 ## 5. 拆解执行清单（按先后顺序勾选）
 
 - [ ] **Step 1 仓库与底座对齐**：拉取 `main` 并切出 `feat/gateway-chw`，与彭启诚对齐 OpenGauss 的 Go 驱动依赖包与连接参数。
-- [ ] **Step 2 认证与基础中间件**：实现 `gateway-auth` 的 `/health`、`/metrics`、`X-Request-Id`、`users` 表注册/登录与 JWT 签发校验，以及 `/internal/*` 拦截。
-- [ ] **Step 3 网关治理能力**：接入 Nacos 服务发现（同时支持 `static` 模式）、Redis 令牌桶限流、`gobreaker` 熔断降级，以及 `FlushInterval: -1` 的 SSE 代理。
+- [ ] **Step 2 认证与基础中间件**：实现 `gateway-auth` 的 `/health`、`/metrics`、`X-Request-Id`、启动哨兵账号 bcrypt 初始化、注册/登录/JWT 签发校验，以及 Header 清洗与 `/internal/*` 拦截。
+- [ ] **Step 3 网关治理能力**：接入 Nacos 服务发现（含 `"public"`->`""` 与 `static` 模式）、Redis 限流、`gobreaker` 熔断降级，以及 `FlushInterval: -1` 的 SSE 代理。
 - [ ] **Step 4 极简前端与 Nginx**：完成 3 个页面（登录与题库列表、做题与状态轮询、AI Debug 流式面板）和 `nginx.conf` 代理配置。
 - [ ] **Step 5 单测与交付文档**：跑通 `go test ./...`、`npm run build` 和 Docker 镜像构建，补齐 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR。
 - [ ] **Step 6 组长收尾交付**：审阅合入全员 PR、主持本地 Compose 全链路联调、整理《需求分析文档》《架构设计文档》与最终 **20 分钟答辩 PPT**（按课程要求发至 `ronbit@163.com`）。

@@ -27,32 +27,33 @@
 ```mermaid
 flowchart TB
     User["用户浏览器 (Vue 3 SPA)"] --> Nginx["Nginx 静态托管与反向代理 (:80)"]
-    Nginx -->|"/api/*"| GW["gateway-auth (Go :8080)\nJWT鉴权 | 限流 | 熔断 | SSE透传"]
+    Nginx -->|"/api/*"| GW["gateway-auth (Go :8080)<br/>JWT鉴权 | 限流 | 熔断 | SSE透传"]
 
     subgraph Registry["服务注册与配置中心"]
         Nacos["Nacos 2.3.2 (:8848 / :9848)"]
     end
 
-    GW -.->|"服务发现"| Nacos
-    PS -.->|"注册"| Nacos
-    AI -.->|"注册与发现"| Nacos
-    JW -.->|"注册"| Nacos
+    GW <-->|"注册与服务发现"| Nacos
+    PS -->|"注册"| Nacos
+    AI <-->|"注册与服务发现"| Nacos
+    JW <-->|"注册与服务发现"| Nacos
 
-    GW -->|"HTTP REST"| PS["problem-submission (Go :8081)\n题库 | 提交幂等 | 状态管理"]
-    GW -->|"HTTP / SSE流式"| AI["ai-agent (Python :8082)\nDebug Agent | Function Calling"]
+    GW -->|"HTTP REST"| PS["problem-submission (Go :8081)<br/>题库 | 提交幂等 | 状态管理"]
+    GW -->|"HTTP / SSE流式"| AI["ai-agent (Python :8082)<br/>Debug Agent | Function Calling"]
 
-    PS -->|"SQL读写"| OG[("OpenGauss 5.0 (:5432)")]
+    GW -->|"users表注册登录认证"| OG[("OpenGauss 5.0 (:5432)")]
+    PS -->|"题目与提交SQL读写"| OG
     PS -->|"热点缓存/幂等键"| RD[("Redis 7 (:6379)")]
     GW -->|"限流计数"| RD
     AI -->|"诊断结果缓存"| RD
 
-    PS -->|"Publish judge.task"| MQ[["RabbitMQ 3.13 (:5672)\noj.judge.exchange -> oj.judge.queue"]]
-    MQ -->|"Consume (Prefetch=1)"| JW["judge-worker (Python :8083)\n受限沙箱 | 支持多副本横向扩容"]
+    PS -->|"Publish judge.task"| MQ[["RabbitMQ 3.13 (:5672)<br/>oj.judge.exchange -> oj.judge.queue"]]
+    MQ -->|"Consume (Prefetch=1)"| JW["judge-worker (Python :8083)<br/>受限沙箱 | 支持多副本横向扩容"]
 
-    JW -->|"PUT /internal/v1/submissions/:id/status"| PS
+    JW -->|"GET /internal/v1/problems/:id/testcases<br/>PUT /internal/v1/submissions/:id/status"| PS
     AI -->|"Tool 1: GET /internal/v1/submissions/:id/detail"| PS
     AI -->|"Tool 2: POST /internal/v1/judge/dry-run"| JW
-    AI -->|"OpenAI兼容API"| LLM["云端大模型 API\n(DeepSeek / 通义千问 / ModelArts)"]
+    AI -->|"OpenAI兼容API"| LLM["云端大模型 API<br/>(DeepSeek / 通义千问 / ModelArts)"]
 
     Prom["Prometheus (:9090)"] -.->|"抓取 /metrics"| GW
     Prom -.-> PS
@@ -83,6 +84,7 @@ sequenceDiagram
     P->>R: SETNX oj:idem:{user_id}:{key} (TTL 30s)
     alt 重复提交
         P-->>G: 返回 40901 Duplicate Submission
+        G-->>U: 409 Conflict
     else 首次提交
         P->>D: INSERT submissions (status='PENDING')
         P->>Q: Publish 任务到 oj.judge.exchange
@@ -101,8 +103,9 @@ sequenceDiagram
 
     loop 前端轮询 (每 1s)
         U->>G: GET /api/v1/submissions/{id}
-        G->>P: 查缓存 / OpenGauss
-        P-->>U: 返回判题终态与 failed_case_json
+        G->>P: 转发查询
+        P-->>G: 查缓存 / OpenGauss 返回判题终态与 failed_case
+        G-->>U: 返回响应
     end
 ```
 
@@ -118,7 +121,7 @@ sequenceDiagram
     participant L as 云端 LLM API
 
     U->>G: POST /api/v1/ai/diagnose (SSE)
-    G->>G: 检查 gobreaker 熔断状态 (若AI挂掉直接快速降级)
+    G->>G: 检查 gobreaker 熔断状态 (若AI不可达快速返回50301)
     G->>A: 反向代理流式透传 (FlushInterval: -1)
     A->>A: 检查 Redis 缓存 oj:ai:cache:{sha256}
     A->>L: 发送题目上下文 + Function Definitions
@@ -150,42 +153,50 @@ flowchart LR
     Internet["公网用户 / 评委老师"] -->|"EIP 按流量计费 (:80)"| ECS1
 
     subgraph VPC["华为云 VPC 内网 (192.168.0.0/24)"]
-        subgraph ECS1["ECS-1 核心节点 (4C 8G)"]
-            FE["frontend + gateway-auth (:80 / :8080)"]
+        subgraph ECS1["ECS-1 核心节点 (4C 8G)<br/>FRONTEND_PORT=80, ECS1_REGISTER_IP=ECS1内网IP"]
+            FE["frontend (:80->80) + gateway-auth (:8080)"]
             Core["problem-submission (:8081) + ai-agent (:8082)"]
             Infra["OpenGauss + Redis + RabbitMQ + Nacos"]
-            Obs["Prometheus + Grafana"]
+            Obs["Prometheus (cloud配置) + Grafana"]
         end
 
-        subgraph ECS2["ECS-2 独立判题计算节点 (2C 4G)"]
-            JW1["judge-worker #1"]
-            JW2["judge-worker #2"]
-            JWn["judge-worker #N (按需扩容)"]
+        subgraph ECS2["ECS-2 独立判题计算节点 (2C 4G)<br/>REGISTER_IP=ECS2内网IP"]
+            LB["judge-lb (Nginx :8083->8083)"]
+            JW1["judge-worker #1 (expose 8083)"]
+            JW2["judge-worker #2 (expose 8083)"]
+            JWn["judge-worker #N (--scale扩容)"]
+            LB --> JW1
+            LB --> JW2
+            LB --> JWn
         end
     end
 
-    SWR["华为云 SWR 容器镜像仓库"] -.->|"docker pull"| ECS1
-    SWR -.->|"docker pull"| ECS2
+    SWR["华为云 SWR 容器镜像仓库"] -.->|"docker compose pull"| ECS1
+    SWR -.->|"docker compose pull"| ECS2
 
-    ECS2 -->|"VPC内网直连 :5672 / :8848 / :8081"| ECS1
-    Core -->|"内网调用 dry-run :8083"| ECS2
+    ECS2 -->|"VPC内网直连 :5672 / :8848 / :9848 / :8081"| ECS1
+    Core -->|"内网调用 dry-run :8083"| LB
+    Obs -.->|"内网抓取 /metrics :8083"| LB
 ```
 
 ---
 
 ## 5. 关键工程兼容性设计与避坑记录
 
-在架构实现阶段，以下四个技术细节已提前锁定在设计中，各服务必须严格遵守：
+在架构实现阶段，以下六个技术细节已提前锁定在设计中，各服务必须严格遵守：
 
-1. **OpenGauss 认证与驱动兼容**：
-   - OpenGauss 5.0 容器默认使用 `sha256` 认证方式（而部分旧版 Go PostgreSQL 驱动只认 MD5 或 SCRAM-SHA-256）。
-   - 解决方案：优先使用支持 OpenGauss 的 Go 驱动（如 `gitee.com/opengauss/openGauss-connector-go-pq` 或在容器初始化阶段验证 `pgx` / `lib/pq` 与 `pg_hba.conf` 的认证方式），并在 `init_opengauss.sql` 阶段将 JSON 字段统一定义为 `TEXT` 类型，由应用层做 JSON 序列化，彻底规避驱动扩展类型解析差异。
-2. **Go 网关代理 SSE 流式输出的缓冲问题**：
+1. **OpenGauss 5.0 语法、权限与驱动兼容**：
+   - OpenGauss 5.0 基于 PostgreSQL 9.2 内核，**不支持** `ON CONFLICT (...) DO NOTHING`，初始化 SQL 必须使用原生 `ON DUPLICATE KEY UPDATE NOTHING`；
+   - 容器初始化脚本由超管 `omm` 执行，末尾必须显式向应用用户 `oj_user` 授予库、Schema、表及自增序列的全部权限，否则业务连接报 `permission denied`；
+   - JSON 字段统一定义为 `TEXT` 类型，由应用层序列化，规避各语言驱动扩展类型解析差异；驱动需验证 OpenGauss 默认 `sha256` 认证方式。
+2. **Nacos 2.x 默认命名空间映射**：
+   - Nacos 控制台界面显示的默认命名空间名称为 `public`，但在底层 API 及 Go/Python SDK 中对应的真实 `namespaceId` 为**空字符串 `""`**，必须将 `NACOS_NAMESPACE` 置空并在代码中把 `"public"` 规范化为 `""`。
+3. **Go 网关代理 SSE 流式输出的缓冲问题**：
    - Go 标准库 `httputil.ReverseProxy` 默认不会立即刷新响应流，会导致 `ai-agent` 的流式打字机效果卡到结束才一次性吐出。
-   - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`（立即 flush 每个字节块），并关闭 `Accept-Encoding` gzip 缓冲。
-3. **Python `RLIMIT_AS` 虚拟内存限制地板**：
-   - Python 解释器启动时动态链接库映射就会占用数十 MB 虚拟地址空间（`RLIMIT_AS`），如果直接把 `RLIMIT_AS` 设得过小（例如 64MB）会导致 Python 解释器根本起不来而误判为 `RE`。
-   - 解决方案：在 `judge-worker` 中对 Python 子进程设置 `RLIMIT_AS = max(memory_limit_mb, 256) * 1024 * 1024`（最低兜底 256MB），或区分代码段与数据段限制；同时配合容器层的 `mem_limit: 512m` 防止宿主机 OOM。
-4. **Judge Worker 水平扩容时的端口冲突**：
-   - `docker compose up --scale judge-worker=4` 启动多个副本时，如果 `judge-worker` 绑定了宿主机端口（如 `8083:8083`），第 2 个副本会直接启动失败。
-   - 解决方案：`judge-worker` 在 Compose 文件中**严禁声明 `ports:` 宿主机映射**，仅通过 `expose: ["8083"]` 在 Docker 内部网络 `oj-net` 中被 `ai-agent`（经 Nacos 或内网 DNS）发现调用。
+   - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 30s`（不设总请求超时以免截断长流）。
+4. **Python `RLIMIT_AS` 虚拟内存与 `RLIMIT_CPU` 整秒陷阱**：
+   - Python 解释器启动时动态链接库映射就会占用数十 MB 虚拟地址空间，因此 `RLIMIT_AS` 必须设最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`。
+   - `RLIMIT_CPU` 仅接受整数秒；若对 1000ms 的题目设置 `RLIMIT_CPU=1`，内核会在 1.00s 先于 `subprocess` 的 wall-clock 超时发 `SIGXCPU` 强杀导致误判为 `RE`。因此必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。
+5. **Judge Worker 水平扩容与双机通信设计**：
+   - `judge-worker` 在 Compose 中严禁绑定宿主机 `ports:`，只 `expose: ["8083"]` 以支持 `--scale judge-worker=N`；
+   - 在单机 Compose 中，各服务通过 `oj-net` 直接互通；在华为云 ECS-2 独立节点部署时，通过轻量 `judge-lb`（Nginx 监听宿主机 `8083:8083`，利用 Docker 内置 DNS `127.0.0.11` 动态代理到各 `judge-worker` 副本），同时 ECS-1 注入 `ECS1_REGISTER_IP=<ECS-1内网IP>`，保证双机跨节点双向可达。
