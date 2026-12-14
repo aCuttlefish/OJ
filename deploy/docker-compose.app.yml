@@ -1,3 +1,11 @@
+# ==============================================================================
+# 业务微服务与监控编排文件（必须与底座编排文件联合启动）
+# 正确启动命令:
+#   docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --build
+# 说明:
+#   全服务采用最小权限环境变量注入（不使用全量 env_file），确保 judge-worker
+#   等容器不会接触到 LLM_API_KEY、JWT_SECRET、OPENGAUSS_PASSWORD 等无关密钥。
+# ==============================================================================
 services:
   gateway-auth:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}gateway-auth:${IMAGE_TAG:-v1.0}
@@ -8,12 +16,31 @@ services:
         GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
     container_name: oj-gateway-auth
     restart: unless-stopped
-    env_file:
-      - ../.env
     environment:
+      APP_ENV: ${APP_ENV:-docker}
       SERVICE_NAME: gateway-auth
       SERVICE_PORT: 8080
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-nacos}
+      NACOS_ADDR: ${NACOS_ADDR:-nacos:8848}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_DEREGISTER_ON_EXIT: ${NACOS_DEREGISTER_ON_EXIT:-true}
       REGISTER_IP: ${ECS1_REGISTER_IP:-${REGISTER_IP:-}}
+      OPENGAUSS_HOST: ${OPENGAUSS_HOST:-opengauss}
+      OPENGAUSS_PORT: ${OPENGAUSS_PORT:-5432}
+      OPENGAUSS_DB: ${OPENGAUSS_DB:-oj_db}
+      OPENGAUSS_USER: ${OPENGAUSS_USER:-oj_user}
+      OPENGAUSS_PASSWORD: ${OPENGAUSS_PASSWORD:-OjPass@2026}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      JWT_SECRET: ${JWT_SECRET:-replace-with-strong-jwt-secret-key-2026}
+      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-24}
+      RATE_LIMIT_SUBMIT_PER_MIN: ${RATE_LIMIT_SUBMIT_PER_MIN:-20}
+      RATE_LIMIT_AI_PER_MIN: ${RATE_LIMIT_AI_PER_MIN:-10}
+      PROBLEM_SERVICE_URL: ${PROBLEM_SERVICE_URL:-http://problem-submission:8081}
+      AI_AGENT_SERVICE_URL: ${AI_AGENT_SERVICE_URL:-http://ai-agent:8082}
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     depends_on:
@@ -36,12 +63,36 @@ services:
         GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
     container_name: oj-problem-submission
     restart: unless-stopped
-    env_file:
-      - ../.env
     environment:
+      APP_ENV: ${APP_ENV:-docker}
       SERVICE_NAME: problem-submission
       SERVICE_PORT: 8081
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-nacos}
+      NACOS_ADDR: ${NACOS_ADDR:-nacos:8848}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_DEREGISTER_ON_EXIT: ${NACOS_DEREGISTER_ON_EXIT:-true}
       REGISTER_IP: ${ECS1_REGISTER_IP:-${REGISTER_IP:-}}
+      OPENGAUSS_HOST: ${OPENGAUSS_HOST:-opengauss}
+      OPENGAUSS_PORT: ${OPENGAUSS_PORT:-5432}
+      OPENGAUSS_DB: ${OPENGAUSS_DB:-oj_db}
+      OPENGAUSS_USER: ${OPENGAUSS_USER:-oj_user}
+      OPENGAUSS_PASSWORD: ${OPENGAUSS_PASSWORD:-OjPass@2026}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      CACHE_ENABLED: ${CACHE_ENABLED:-true}
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-rabbitmq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_USER: ${RABBITMQ_USER:-oj_mq}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-OjMqPass@2026}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-oj.judge.exchange}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE:-oj.judge.queue}
+      RABBITMQ_ROUTING_KEY: ${RABBITMQ_ROUTING_KEY:-judge.task}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-replace-with-strong-internal-token-2026}
+      JUDGE_MAX_CODE_BYTES: ${JUDGE_MAX_CODE_BYTES:-65536}
     ports:
       - "${PROBLEM_SERVICE_PORT:-8081}:8081"
     depends_on:
@@ -66,12 +117,28 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     container_name: oj-ai-agent
     restart: unless-stopped
-    env_file:
-      - ../.env
     environment:
+      APP_ENV: ${APP_ENV:-docker}
       SERVICE_NAME: ai-agent
       SERVICE_PORT: 8082
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-nacos}
+      NACOS_ADDR: ${NACOS_ADDR:-nacos:8848}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_DEREGISTER_ON_EXIT: ${NACOS_DEREGISTER_ON_EXIT:-true}
       REGISTER_IP: ${ECS1_REGISTER_IP:-${REGISTER_IP:-}}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-replace-with-strong-internal-token-2026}
+      PROBLEM_SERVICE_URL: ${PROBLEM_SERVICE_URL:-http://problem-submission:8081}
+      JUDGE_SERVICE_URL: ${JUDGE_SERVICE_URL:-http://judge-worker:8083}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
+      LLM_MOCK_MODE: ${LLM_MOCK_MODE:-false}
     ports:
       - "${AI_AGENT_SERVICE_PORT:-8082}:8082"
     depends_on:
@@ -91,12 +158,31 @@ services:
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     # 注意: 严禁绑定宿主机端口(ports)，否则 --scale judge-worker=N 会报端口冲突
+    # 最小权限隔离: 禁止向 judge-worker 注入 LLM_API_KEY、JWT_SECRET、OPENGAUSS_PASSWORD 等无关密钥
     restart: unless-stopped
-    env_file:
-      - ../.env
     environment:
+      APP_ENV: ${APP_ENV:-docker}
       SERVICE_NAME: judge-worker
       SERVICE_PORT: 8083
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-nacos}
+      NACOS_ADDR: ${NACOS_ADDR:-nacos:8848}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_DEREGISTER_ON_EXIT: ${NACOS_DEREGISTER_ON_EXIT:-true}
+      REGISTER_IP: ${REGISTER_IP:-}
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-rabbitmq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_USER: ${RABBITMQ_USER:-oj_mq}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-OjMqPass@2026}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-oj.judge.exchange}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE:-oj.judge.queue}
+      RABBITMQ_ROUTING_KEY: ${RABBITMQ_ROUTING_KEY:-judge.task}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-replace-with-strong-internal-token-2026}
+      PROBLEM_SERVICE_URL: ${PROBLEM_SERVICE_URL:-http://problem-submission:8081}
+      JUDGE_DEFAULT_TIME_MS: ${JUDGE_DEFAULT_TIME_MS:-2000}
+      JUDGE_DEFAULT_MEMORY_MB: ${JUDGE_DEFAULT_MEMORY_MB:-256}
+      JUDGE_CONCURRENCY: ${JUDGE_CONCURRENCY:-1}
     expose:
       - "8083"
     depends_on:
@@ -108,7 +194,7 @@ services:
       - oj-net
     mem_limit: 512m
     cpus: "1.0"
-    pids_limit: 64
+    pids_limit: 128
     security_opt:
       - no-new-privileges:true
 

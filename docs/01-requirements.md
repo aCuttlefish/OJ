@@ -56,7 +56,7 @@
 | **性能（Performance）** | 热点题目详情查询在 Redis 缓存命中下 P99 < 50ms；代码提交接口因异步解耦，P99 < 100ms | Redis 热点缓存 + RabbitMQ 异步削峰 |
 | **可扩展性（Scalability）** | 仅通过增加 `judge-worker` 容器副本数（1 -> 2 -> 4），批量判题总吞吐量呈近似线性提升，无需修改任何代码 | `judge-worker` 无状态设计 + Nacos 服务发现 + MQ 竞争消费（Prefetch=1） |
 | **可用性与容错（Availability）** | 当 `ai-agent` 容器停机/无响应时，网关在连续失败后触发熔断快速返回 `50301`；当云端 LLM API 超时（>25s）或限流时，`ai-agent` 内部捕获并返回规则降级提示（`50302`），主干“看题-提交-判题”链路保持 100% 可用 | Go `gobreaker` 熔断器 + 独立超时控制 + 服务隔离 |
-| **安全性与隔离（Security）** | 用户提交死循环代码时，单个判题任务在时间上限 + 500ms 内强制结束并释放资源，不影响同机 Web 服务和其它判题任务 | 容器级 `mem_limit` / `pids_limit` + 非 root 用户 + `resource.setrlimit` 进程限制 |
+| **安全性与隔离（Security）** | 用户提交死循环或读取环境变量代码时，单个判题任务在时间上限内强制结束并释放资源，且无法获取业务密钥或影响同机 Web 服务 | 容器级 `mem_limit` / `pids_limit` + 非 root 用户 + `prlimit` 资源限制 + 最小环境变量白名单 |
 | **可部署性与可观测性** | 全部组件支持容器化编排部署，支持华为云 SWR 镜像拉取部署，4 个服务均暴露 `/health` 和 `/metrics` | 多阶段 Dockerfile + Prometheus + Grafana |
 
 ---
@@ -96,7 +96,7 @@ flowchart LR
 | **T1** | API 网关与前端 | 陈宏伟 | `T0`（仅认证连库依赖驱动确认；其余可先用 Mock） | 1. 注册/登录/JWT 签发、启动初始化默认账号与 `/internal/*` 拦截<br>2. Redis 用户级限流与 `gobreaker` 下游熔断<br>3. Nacos 服务发现与 SSE 流式反向代理（`FlushInterval: -1`）<br>4. 极简 3 页面前端 + Nginx 配置 | `go test ./...`、`npm run build`、Docker 构建通过，独立交付 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` |
 | **T2** | 题库与提交服务 | 彭启诚 | `T0` | 1. 题库列表/详情接口（严禁泄露隐藏用例）与 Redis 缓存（支持 `CACHE_ENABLED`）<br>2. 提交接口（`Idempotency-Key` 防重 + 写库 + 发 MQ）<br>3. 供判题机与 Agent 调用的 3 个 `/internal/v1/*` 接口<br>4. 状态部分更新（`JUDGING`）与终态缓存 | `go test ./...`、Docker 构建通过，能接收提交并正确推入 RabbitMQ |
 | **T3** | AI Debug Agent | 武瑷恬 | 无（可用 Mock 下游先行单测） | 1. 双模切换（`LLM_MOCK_MODE=true/false`）与超时降级（`50302`）<br>2. Function Calling 联动 `get_submission_context` 与 `run_dry_judge`<br>3. SSE 事件流输出与 Redis 终态结果缓存 | `pytest -v`、Docker 构建通过，Mock 与真实模式下均能跑通两次工具调用闭环 |
-| **T4** | 弹性判题沙箱 | 刘罡甫 | 无（可用本地单测先行） | 1. RabbitMQ 消费（`prefetch=1` + Manual Ack）与状态回写<br>2. `python`/`cpp` 受限沙箱（`setrlimit` + `RLIMIT_CPU` 兜底 + `os.killpg` 强杀）<br>3. `/internal/v1/judge/dry-run` 接口与非 root 容器化<br>4. 编写 Locust 压测脚本 | `pytest -v` 覆盖 AC/WA/TLE/RE/CE，Docker 构建且 `--scale judge-worker=3` 无端口冲突 |
+| **T4** | 弹性判题沙箱 | 刘罡甫 | 无（可用本地单测先行） | 1. RabbitMQ 消费（`prefetch=1` + Manual Ack）与状态回写<br>2. `python`/`cpp` 受限沙箱（`prlimit` + 最小环境变量白名单 + 文件重定向 + `os.wait4` 测量）<br>3. `/internal/v1/judge/dry-run` 接口与非 root 容器化<br>4. 编写 Locust 压测脚本 | `pytest -v` 覆盖 AC/WA/TLE/RE/CE，Docker 构建且 `--scale judge-worker=3` 无端口冲突 |
 | **T5** | 本地全链路联调 | 全员（陈宏伟主持） | `T1`~`T4` 合入 `main` | 1. 用 `-f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml` 一键拉起全栈<br>2. 走通注册登录 -> 交第 5 题触发 TLE -> AI Agent 诊断+沙箱试运行 -> 改对变 AC<br>3. 演练 `docker stop oj-ai-agent` 熔断降级 | 全链路端到端跑通，Nacos 看到 4 个服务在线，Prometheus 抓到指标 |
 | **T6-A** | 华为云部署与评估 | 刘罡甫（武瑷恬协助 ATAM） | `T5` | 1. 镜像推送华为云 SWR<br>2. ECS-1 + ECS-2 双机（含 `judge-lb`）VPC 内网部署<br>3. 执行 `04-evaluation-plan.md` 3 组实验并填表截图 | 华为云公网可演示，压测与故障注入实验数据及截图全部补齐 |
 | **T6-B** | VMware 虚拟机交付 | 彭启诚 | `T5`、`T6-A` | 1. 配置 Ubuntu 虚拟机（登录密码 `123456`）<br>2. 预装 IDE、代码仓库、离线 Docker 镜像缓存与云端部署截图文档 | 断网下在虚拟机内设 `LLM_MOCK_MODE=true` 执行双 Compose 启动命令可完整拉起并演示 |

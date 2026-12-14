@@ -59,12 +59,13 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 - [03 冻结接口与消息契约](docs/03-api-contract.md)
 - [04 软件体系结构分析与评估方案](docs/04-evaluation-plan.md)
 - [05 部署与交付指南（本地 / 华为云 / VMware / 录屏）](docs/05-deployment-guide.md)
+- [06 软件详细设计说明书（数据库 / 模块分层 / 状态机 / 前端设计）](docs/06-detailed-design.md)
 - 个人任务书：[陈宏伟](docs/tasks/task-1-chenhongwei-gateway.md) | [彭启诚](docs/tasks/task-2-pengqicheng-problem.md) | [武瑷恬](docs/tasks/task-3-wuaitian-ai-agent.md) | [刘罡甫](docs/tasks/task-4-liugangfu-judge-deploy.md)
 
 | 课程第 9 页要求提交文档 | 对应仓库素材位置 | 主责成员 |
 | :--- | :--- | :--- |
 | 1. 需求文档 | `docs/01-requirements.md` | 陈宏伟 |
-| 2. 设计文档（架构设计 + 功能设计） | `docs/02-architecture.md` + `docs/03-api-contract.md`（数据库与详细设计由彭启诚补充） | 陈宏伟、彭启诚、武瑷恬 |
+| 2. 设计文档（架构设计 + 功能/详细设计） | `docs/02-architecture.md`、`docs/03-api-contract.md`、`docs/06-detailed-design.md` | 陈宏伟、彭启诚、武瑷恬 |
 | 3. 体系结构分析与评估报告（第 7 页第 3 项） | `docs/04-evaluation-plan.md` | 刘罡甫、武瑷恬 |
 | 4. 源码结构文档（截图 + 文字说明） | 汇总 `frontend/SOURCE_STRUCTURE.md` 与 4 个 `services/*/SOURCE_STRUCTURE.md` | 全员各自提供 |
 | 5. Docker 部署文档 & 云端部署文档（截图 + 文字说明） | `docs/05-deployment-guide.md`（实际构建、SWR 推送与云端截图） | 刘罡甫、彭启诚 |

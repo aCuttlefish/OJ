@@ -5,11 +5,19 @@ services:
     restart: unless-stopped
     privileged: true
     shm_size: 1g
+    mem_limit: 3g
     environment:
       GS_PASSWORD: ${OPENGAUSS_PASSWORD:-OjPass@2026}
       GS_USERNAME: ${OPENGAUSS_USER:-oj_user}
       GS_DB: ${OPENGAUSS_DB:-oj_db}
-      OTHER_PG_CONF: "behavior_compat_options = 'accept_empty_str'"
+      GS_HOST_AUTH_METHOD: md5
+      OTHER_PG_CONF: |
+        behavior_compat_options = 'accept_empty_str'
+        password_encryption_type = 1
+        shared_buffers = 256MB
+        cstore_buffers = 64MB
+        max_process_memory = 3GB
+        work_mem = 16MB
     ports:
       - "${OPENGAUSS_PORT:-5432}:5432"
     volumes:
@@ -18,7 +26,7 @@ services:
     networks:
       - oj-net
     healthcheck:
-      test: ["CMD-SHELL", "gosu omm bash -c 'source /home/omm/.bashrc && gsql -d ${OPENGAUSS_DB:-oj_db} -c \"SELECT 1 FROM problems LIMIT 1;\"' >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "gosu omm bash -c 'source /home/omm/.bashrc && PGPASSWORD=\"${OPENGAUSS_PASSWORD:-OjPass@2026}\" gsql -h 127.0.0.1 -p 5432 -U ${OPENGAUSS_USER:-oj_user} -d ${OPENGAUSS_DB:-oj_db} -c \"SELECT 1 FROM problems LIMIT 1;\"' >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -28,6 +36,7 @@ services:
     image: redis:7-alpine
     container_name: oj-redis
     restart: unless-stopped
+    mem_limit: 320m
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     command: >
@@ -52,6 +61,7 @@ services:
     image: rabbitmq:3.13-management-alpine
     container_name: oj-rabbitmq
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-oj_mq}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-OjMqPass@2026}
@@ -74,6 +84,7 @@ services:
     image: nacos/nacos-server:v2.3.2
     container_name: oj-nacos
     restart: unless-stopped
+    mem_limit: 768m
     environment:
       MODE: standalone
       JVM_XMS: 256m

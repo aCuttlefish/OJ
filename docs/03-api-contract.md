@@ -19,8 +19,8 @@
   - `NACOS_NAMESPACE` **默认为空字符串 `""`**（Nacos 2.x 默认 `public` 命名空间的真实 ID 为 `""`；各服务代码若读到 `"public"` 必须自动转换为 `""`）。
   - `REGISTER_IP`：可选环境变量；非空时优先作为注册到 Nacos 的实例 IP（华为云双机场景使用）。
 - **Nacos 2.3.2 Go / Python 互通细则**：
-  - Go 端（`nacos-sdk-go/v2`，gRPC `port+1000=9848`）与 Python 端（HTTP v1 `8848`）统一使用 `ephemeral=true`、`groupName=DEFAULT_GROUP`，`namespaceId` 为空时**不传或传 `""`**；Go SDK 必须显式设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`；
-  - Python 端调用 `/nacos/v1/ns/instance/beat` 时，`beat` JSON 必须使用 `"cluster": "DEFAULT"`（不能用 `"clusterName"`）及 `"serviceName": "DEFAULT_GROUP@@<service>"`，若返回 `code == 20404` 或非 200 须立即重新调用 `POST /nacos/v1/ns/instance` 注册；查询 `/instance/list` 遇到 HTTP `404` 视为空列表并过滤 `healthy && enabled`；读取 `NACOS_ADDR` 时剥离可能存在的 `http://` 前缀；当 `NACOS_DEREGISTER_ON_EXIT=false` 时退出跳过注销。
+  - Go 端（`nacos-sdk-go/v2`，gRPC `port+1000=9848`）与 Python 端（HTTP v1 `8848`）统一使用 `ephemeral=true`、`groupName=DEFAULT_GROUP`，`namespaceId` 为空时**不传或传 `""`**；Go SDK 必须显式设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`（注意 `SelectInstances` 在 0 个健康实例时返回 `error`，需转入网关 `gobreaker` 失败计数）；
+  - Python 端 `POST /nacos/v1/ns/instance`、`GET /nacos/v1/ns/instance/list` 与 `DELETE /nacos/v1/ns/instance` 的 query 参数均传裸服务名 `serviceName=<service>`、`groupName=DEFAULT_GROUP`、`ephemeral=true`；而 `PUT /nacos/v1/ns/instance/beat` 的 `beat` JSON 必须完整包含 `ip`、`port`、`"cluster": "DEFAULT"`（不能用 `"clusterName"`）、`"serviceName": "DEFAULT_GROUP@@<service>"`、`"weight": 1`、`"scheduled": true`，若返回 `code == 20404` 或非 200 须立即重新调用 `POST /nacos/v1/ns/instance` 注册；查询 `/instance/list` 遇到 HTTP `404` 视为空列表并过滤 `healthy && enabled`；读取 `NACOS_ADDR` 时剥离可能存在的 `http://` 前缀；当 `NACOS_DEREGISTER_ON_EXIT=false` 时退出跳过注销。
 - **服务发现双模式**：所有服务支持 `DISCOVERY_MODE=nacos|static`。当为 `static` 时，直接使用环境变量 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`、`JUDGE_SERVICE_URL`。
 - **端口读取规则**：所有微服务进程内部固定监听 `SERVICE_PORT`（默认对应上表容器端口），禁止读取 `GATEWAY_PORT`/`PROBLEM_SERVICE_PORT` 等宿主机映射变量作为监听端口。
 
@@ -52,7 +52,7 @@
 | `42901` | `429` | 请求过于频繁 | 触发网关 Redis 60 秒计数窗口限流 |
 | `50001` | `500` | 服务内部错误 | 数据库/MQ 异常 |
 | `50301` | `503` | 下游服务不可用/已熔断 | 网关熔断器打开（如 `ai-agent` 宕机或不可达） |
-| `50302` | `503` / SSE `error` / `200`(non-stream) | LLM 超时或降级 | `ai-agent` 内部捕获云端大模型超时/限流后触发规则降级 |
+| `50302` | `200`（SSE `error` / non-stream） | LLM 超时或降级 | `ai-agent` 内部捕获云端大模型超时/限流后触发规则降级（绝不返回 503 以免误触发网关熔断） |
 
 ---
 
@@ -148,7 +148,7 @@
       "request_id": "..."
     }
     ```
-- **新增题目**：`POST /api/v1/problems`（需 JWT 且 `X-User-Role == "admin"`）
+- **新增题目**：`POST /api/v1/problems`（需 JWT 且 `X-User-Role == "admin"`；校验 `difficulty` 须属于 `Easy`/`Medium`/`Hard`，`time_limit_ms` 缺省默认 `2000`，`memory_limit_mb` 缺省默认 `256`）
   - Request: `{ "title": "...", "difficulty": "Easy", "description": "...", "input_desc": "...", "output_desc": "...", "samples": [...], "test_cases": [...], "time_limit_ms": 2000, "memory_limit_mb": 256 }`
   - Response (`201`): `{ "code": 0, "message": "ok", "data": { "id": 6 }, "request_id": "..." }`
 - **提交代码**：`POST /api/v1/submissions`（需 JWT；支持可选请求头 `Idempotency-Key`）
@@ -234,7 +234,7 @@
     1. 校验 `X-User-Id` 为正整数（否则 HTTP `401` + `40101`）；
     2. **在检查 Redis 缓存与创建 SSE `StreamingResponse` 之前**，先调用 `GET /internal/v1/submissions/{submission_id}/detail`：若不存在直接返回 HTTP `404` JSON `40401`；若 `detail.user_id != X-User-Id && X-User-Role != "admin"` 直接返回 HTTP `403` JSON `40301`；
     3. 仅当提交已达终态（`AC/WA/TLE/RE/CE/SE`）时检查 Redis 缓存 `oj:ai:cache:{sha256}`（Key 计算公式：`sha256(f"{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}")`，存入统一 JSON `{"analysis": "...", "suggested_code": "...", "tool_trace": [...], "mock": false}` 供流式/非流式共用）；
-    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ...}`；未命中缓存时运行工具调用闭环（仍可发出 `get_submission_context` 的 `tool_call`/`tool_result` 事件复用前置拉取的上下文 + `run_dry_judge`）。
+    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ...}`；未命中缓存时运行工具调用闭环（初始 Prompt 仅向模型传 `submission_id`、`user_question` 与工具定义而不提前塞入源码全文，待模型调用 `get_submission_context` 时工具执行器强制校验 `args["submission_id"] == req.submission_id` 防 Prompt 注入 IDOR 并直接返回前置上下文，随后联动 `run_dry_judge`）。
   - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`）:
     ```json
     {
@@ -447,5 +447,5 @@
 ## 9. 公共监控端点（全部 4 个服务必选）
 
 - `GET /health`：**豁免标准信封，直接返回扁平 JSON**：
-  `{ "status": "ok" | "degraded" | "down", "service": "<service_name>", "dependencies": { "<dep>": "ok" | "down" } }`。核心依赖（如数据库/MQ）不可达返回 HTTP `503`（`down`），可降级依赖（如 `gateway-auth` 或 `ai-agent` 中的 Redis）不可达时返回 HTTP `200`（`degraded`）。
+  `{ "status": "ok" | "degraded" | "down", "service": "<service_name>", "dependencies": { "<dep>": "ok" | "down" } }`。各服务核心依赖（`gateway-auth` 的 OpenGauss、`problem-submission` 的 OpenGauss/RabbitMQ、`judge-worker` 的 RabbitMQ）不可达返回 HTTP `503`（`down`）；仅可降级依赖（`gateway-auth`/`problem-submission`/`ai-agent` 中的 Redis）不可达时返回 HTTP `200`（`degraded`）。
 - `GET /metrics`：暴露 Prometheus 文本格式指标：基础指标必须包含 `http_requests_total{method, path, status}` 与 `http_request_duration_seconds{method, path}`（其中 `path` 使用路由模板如 `/api/v1/submissions/:id`，严禁使用原始 ID 导致指标基数爆炸）；`judge-worker` 额外包含 `oj_judge_tasks_total{status=...}`。

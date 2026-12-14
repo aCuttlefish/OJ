@@ -21,7 +21,7 @@
 ### 2.1 `deploy/docker-compose.infra.yml` 与 OpenGauss 连通性验证（最高优先级）
 
 1. 先本地拉起 `opengauss`、`redis`、`rabbitmq`、`nacos`，验证 `init_opengauss.sql`（含 `SET behavior_compat_options = 'accept_empty_str';` 与原生 `ON DUPLICATE KEY UPDATE NOTHING`）和 `zz_grant_permissions.sh` 是否在容器首次初始化时自动建表、导入 2 个哨兵账号与 5 道题，且 `oj_user` 拥有完整的表和序列读写权限。
-2. 验证 Go 程序从宿主机/容器连接 OpenGauss 5.0 的实际驱动兼容性（说明：`opengauss/opengauss:5.0.0` 容器默认采用 `md5` 认证，使用标准 `pgx/v5` 或 `lib/pq` 配合 `sslmode=disable` 即可直连；如遇裸机部署则为 `sha256`），一旦确定最终可靠的 Go 驱动依赖包名和连接参数，第一时间把 `go.mod` 经验同步给负责 `gateway-auth` 的陈宏伟。
+2. 验证 Go 程序从宿主机/容器连接 OpenGauss 5.0 的实际驱动兼容性（**重要选型建议**：OpenGauss 5.0 原生默认使用自研 `sha256` 认证，且内核基于 PG 9.2，stock `jackc/pgx/v5` 的 Extended Query 与 `pg_type` 探测易出现兼容问题。首选官方 `database/sql` + `gitcode.com/opengauss/openGauss-connector-go-pq` 或 `github.com/HuaweiCloudDeveloper/gaussdb-go`；若使用标准 `lib/pq`，须依赖底座 Compose 已锁定的 `GS_HOST_AUTH_METHOD=md5` 与 `password_encryption_type = 1`；若执意使用 `pgx/v5`，必须强制设置 `DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol`），一旦确定最终可靠的 Go 驱动依赖包名和连接参数，第一时间把 `go.mod` 经验同步给负责 `gateway-auth` 的陈宏伟。
 3. 核对两类预置账号信息与 `gateway-auth` 启动初始化机制衔接顺畅：
    - `admin` / `Admin@2026`
    - `student1` / `Student@2026`
@@ -34,7 +34,7 @@
    - 从请求头读取 `X-User-Id`、`X-Username`、`X-User-Role`、`X-Request-Id`（所有需用户鉴权的 `/api/v1/*` 路由必须校验 `X-User-Id` 为正整数，缺失或非法返回 HTTP `401` + `code: 40101`）；所有接口返回统一信封 `{ "code": 0, "message": "ok", "data": ..., "request_id": "..." }`。
    - 支持 `DISCOVERY_MODE=nacos|static`：在 `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`，优先使用 `REGISTER_IP`（若非空）注册 `problem-submission`（设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`）并优雅注销；启动连库/MQ/Nacos 均需内置重试。
    - 对 `/internal/v1/*` 路由添加独立鉴权中间件：校验 `X-Internal-Token == INTERNAL_API_TOKEN`，否则返回 HTTP `403` + `code: 40301`。
-   - 暴露 `GET /health`（扁平 JSON，检查 OpenGauss、Redis、RabbitMQ 连通性）和 `GET /metrics`（Prometheus 格式：`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`）。
+   - 暴露 `GET /health`（扁平 JSON，检查 OpenGauss、Redis、RabbitMQ 连通性：仅 Redis 断开返回 `200` `degraded`，OpenGauss 或 RabbitMQ 断开返回 `503` `down`）和 `GET /metrics`（Prometheus 格式：`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`）。
 
 2. **公开题库与提交接口（经网关转发）**：
    - 支持环境变量 `CACHE_ENABLED=true|false`（默认 `true`）。当 `CACHE_ENABLED=false` 时，题库与提交结果查询跳过 Redis 缓存读写直连 OpenGauss（用于架构评估实验一），但 **`Idempotency-Key` 幂等锁依然生效**。
@@ -92,4 +92,4 @@
 - [ ] **Step 3 幂等提交与 MQ 投递**：实现 `POST /api/v1/submissions` 的 `Idempotency-Key` 防重、写库 `PENDING` 及 RabbitMQ `oj.judge.exchange` 持久化投递与查询/越权校验接口。
 - [ ] **Step 4 内部接口与终态缓存**：实现供判题机和 AI Agent 调用的 3 个 `/internal/v1/*` 接口（含 `X-Internal-Token` 校验、`JUDGING` 部分更新、终态写缓存）。
 - [ ] **Step 5 单测与交付文档**：跑通 `go test ./...` 与 Docker 镜像构建，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR 合入 `main`。
-- [ ] **Step 6 虚拟机与文档交付**：完成《数据库设计与核心功能详细设计文档》，并在全员联调通过后组装交付 **VMware 虚拟机**（登录密码统一设为 **`123456`**，内含 IDE、源码、预构建 Docker 镜像缓存、`LLM_MOCK_MODE=true` 离线验证及云端部署文档）。
+- [ ] **Step 6 虚拟机与文档交付**：完善 `docs/06-detailed-design.md` 中的数据库与题库模块详细设计章节，并在全员联调通过后组装交付 **VMware 虚拟机**（登录密码统一设为 **`123456`**，内含 IDE、源码、预构建 Docker 镜像缓存、`LLM_MOCK_MODE=true` 离线验证及云端部署文档）。

@@ -28,7 +28,7 @@
    - 暴露 `GET /health`（扁平 JSON，Redis 断开返回 `200` `degraded`，OpenGauss 断开返回 `503` `down`）和 `GET /metrics`（Prometheus 格式：`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`）。
 3. **用户认证模块 & 启动默认账号初始化**（直连 OpenGauss `users` 表；注意 OpenGauss 写入自增主键须使用 `INSERT INTO users (...) VALUES (...) RETURNING id`，不要用 `LastInsertId()`）：
    - **启动幂等 Seeder**：服务连上 OpenGauss 后，检查 `users` 表中 `password_hash = '__SEED_ON_BOOT__'` 的预置行，自动用标准 `bcrypt`（`cost=10`）写入真实哈希：`admin -> Admin@2026`、`student1 -> Student@2026`。
-   - `POST /api/v1/auth/register`：校验 `username` 长度 `3~64` 字符、`password` 长度 `>= 6` 字符，使用 `bcrypt` 加密密码写入 OpenGauss，默认 `role = "user"`；用户名冲突返回 `40901`。
+   - `POST /api/v1/auth/register`：校验 `username` 长度 `3~64` 字符、`password` 长度 `6~72` 字节（注意 `bcrypt` 上限为 72 字节，超长返回 `40001` 而非 `50001`），使用 `bcrypt` 加密密码写入 OpenGauss，默认 `role = "user"`；用户名冲突返回 `40901`。
    - `POST /api/v1/auth/login`：校验密码（用户名或密码错误返回 HTTP `401` + `code: 40101`），签发 `HS256` JWT（使用自定义 Go Struct Claims：`Sub int64`、`Username string`、`Role string`、`Exp int64`，密钥读 `JWT_SECRET`，有效期读 `JWT_EXPIRE_HOURS` 默认 `24`）。
    - `GET /api/v1/auth/me`：需 JWT，返回当前用户信息。
 4. **JWT 鉴权、Header 清洗与内部路径隔离中间件**：
@@ -46,7 +46,7 @@
    - **超时与熔断（使用 `github.com/sony/gobreaker`）**：
      - 对 `problem-submission` 设置 HTTP 请求超时 `5s`；
      - 对 `ai-agent` 的 SSE 代理设置 `Transport.ResponseHeaderTimeout = 60s`、`DisableCompression = true` 并删除下游请求的 `Accept-Encoding` 头，**禁止设置整个请求的 total `Timeout`**（避免长流式输出被强行掐断）；
-     - 分别维护熔断器，通过 `ReverseProxy` 的 `ErrorHandler` 与 `ModifyResponse` 把传输异常和 **`>= 500` 状态码**报告给 `gobreaker`（**严禁把 `4xx` 算作熔断失败**）；当传输报错、Nacos 返回 0 个健康实例（同样计入 `gobreaker` 失败计数）或 `gobreaker.ErrOpenState` 触发时，**全部统一返回 HTTP `503` + JSON `{"code": 50301, ...}`**（绝不能让默认 `ErrorHandler` 吐出空 `502`），半开恢复窗口建议 `15s`。
+     - 分别维护熔断器，通过 `ReverseProxy` 的 `ErrorHandler` 与 `ModifyResponse` 把传输异常和 **`>= 500` 状态码**报告给 `gobreaker`（**严禁把 `4xx` 算作熔断失败**；注意 `nacos-sdk-go/v2` 的 `SelectInstances` 在 0 实例时会返回 `error`，需同样计入熔断失败计数）；当传输报错、0 实例错误或 `gobreaker.ErrOpenState` 触发时，**全部统一返回 HTTP `503` + JSON `{"code": 50301, ...}`**（绝不能让默认 `ErrorHandler` 吐出空 `502`），半开恢复窗口建议 `15s`。对于长连接的 SSE `ai-agent` 代理，建议使用 `gobreaker.TwoStepCircuitBreaker`（`done, err := cb.Allow()`），在 `ModifyResponse` 收到响应头或 `ErrorHandler` 报错时立刻调用 `done(status < 500)`，避免 Half-Open 期间锁死其他并发请求。
 
 ### 2.2 `frontend`（Vue 3 + Vite + Nginx，精简 3 页面）
 
@@ -63,7 +63,7 @@
 5. **Nginx 配置（`frontend/nginx.conf`）**：
    - SPA 路由回退：`location / { try_files $uri $uri/ /index.html; }`；
    - API 代理：`location /api/ { proxy_pass http://gateway-auth:8080; ... }`（**末尾不能带斜杠**，避免截断 `/api/` 前缀）；
-   - SSE 专优配置：对 `/api/v1/ai/diagnose` 额外关闭 `proxy_buffering off;`、关闭 `gzip off;`、设置 `proxy_http_version 1.1;`、`proxy_set_header Connection "";` 与 `proxy_read_timeout 120s;`。
+   - SSE 专优配置：对 `location = /api/v1/ai/diagnose` 块内**必须重复写 `proxy_pass http://gateway-auth:8080;`**（Nginx 不会从 `/api/` 块继承），并关闭 `proxy_buffering off;`、`gzip off;`、设置 `proxy_http_version 1.1;`、`proxy_set_header Connection "";` 与 `proxy_read_timeout 120s;`。
 
 ---
 

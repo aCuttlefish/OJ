@@ -26,24 +26,27 @@
 
 1. **配置读取与双入口架构（同进程运行 FastAPI + 后台 RabbitMQ 消费线程/协程）**：
    - 监听端口固定读取 `SERVICE_PORT`（默认 `8083`）；默认值与并发上限读取 `JUDGE_DEFAULT_TIME_MS`（默认 `2000`）、`JUDGE_DEFAULT_MEMORY_MB`（默认 `256`）、`JUDGE_CONCURRENCY`（默认 `1`）；RabbitMQ 读取 `RABBITMQ_HOST/PORT/USER/PASSWORD/VHOST`。
-   - FastAPI 必须注册全局异常处理器（`RequestValidationError` -> HTTP `400` + `code: 40001` 等），提供 `GET /health`（扁平 JSON）、`GET /metrics`（`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`，及 `oj_judge_tasks_total{status="..."}`）和内部试运行接口 `POST /internal/v1/judge/dry-run`（必须校验 `X-Internal-Token`）。
-   - 使用并发信号量（如 `Semaphore(JUDGE_CONCURRENCY)`）控制单个 512MB 容器内同时运行/编译（如 `g++`）的沙箱数量，避免 `dry-run` 与 MQ 任务同时编译触发 OOM。
+   - FastAPI 必须注册全局异常处理器（`RequestValidationError` -> HTTP `400` + `code: 40001` 等），提供 `GET /health`（扁平 JSON，RabbitMQ 断开时返回 HTTP `503` `down`）、`GET /metrics`（`http_requests_total{method, path, status}`、`http_request_duration_seconds{method, path}`，及 `oj_judge_tasks_total{status="..."}`）和内部试运行接口 `POST /internal/v1/judge/dry-run`（必须校验 `X-Internal-Token`）。
+   - 使用并发信号量（多线程 Consumer 用 `threading.Semaphore(JUDGE_CONCURRENCY)`，或异步通过 `asyncio.to_thread` + `asyncio.Semaphore`；**严禁在协程事件循环中直接阻塞执行同步 `subprocess`**）控制单个 512MB 容器内同时运行/编译的沙箱数量，避免 `dry-run` 与 MQ 任务同时编译触发 OOM。
    - 后台 Consumer 连接 RabbitMQ（启动失败需内置重试等待），严格使用冻结参数声明 `oj.judge.exchange`（`direct`, `durable=True`, `auto_delete=False`, `arguments=None`）和 `oj.judge.queue`（`durable=True`, `auto_delete=False`, `exclusive=False`, `arguments=None`），**设置 `prefetch_count = 1`** 和 **Manual Ack**。
 2. **Nacos 服务注册与发现**：
    - 支持 `DISCOVERY_MODE=nacos|static`：
-     - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`（`namespaceId` 为空不传），读取 `NACOS_ADDR` 剥离可能的 `http://` 前缀，优先使用 `REGISTER_IP` 通过 Nacos HTTP v1（`ephemeral=true`）注册 `judge-worker`（端口 `8083`）并配合 5s 后台心跳保活（`/beat` JSON 使用 `"cluster": "DEFAULT"`、`"serviceName": "DEFAULT_GROUP@@judge-worker"`，遇到 `code == 20404` 或非 200 立即重新注册）；仅当 `NACOS_DEREGISTER_ON_EXIT != "false"` 时退出注销；发现 `problem-submission` 时处理 `404` 空列表并过滤 `healthy && enabled`；
+     - `nacos` 模式下把 `NACOS_NAMESPACE` 的 `"public"` 规范化为 `""`（`namespaceId` 为空不传），读取 `NACOS_ADDR` 剥离可能的 `http://` 前缀，优先使用 `REGISTER_IP` 通过 Nacos HTTP v1（`POST /nacos/v1/ns/instance` 传裸 `serviceName=judge-worker`、`groupName=DEFAULT_GROUP`、`ephemeral=true`）注册 `judge-worker`（端口 `8083`）并配合 5s 后台心跳保活（`/beat` JSON 必须完整包含 `ip`、`port`、`"cluster": "DEFAULT"`、`"serviceName": "DEFAULT_GROUP@@judge-worker"`、`"weight": 1`、`"scheduled": true`，遇到 `code == 20404` 或非 200 立即重新注册）；仅当 `NACOS_DEREGISTER_ON_EXIT != "false"` 时退出注销；发现 `problem-submission` 时处理 `404` 空列表并过滤 `healthy && enabled`；
      - `static` 模式下直接使用 `PROBLEM_SERVICE_URL`。
 3. **代码判题与安全隔离沙箱（支持 `python` 和 `cpp`）**：
    - 为每次判题在 `/tmp` 下创建唯一临时目录（用完 `finally` 彻底清理）。
-   - **编译阶段**（针对 `cpp`）：使用 `g++ -O2 -std=c++17 main.cpp -o main` 编译，设置编译超时（如 10 秒）；若编译失败，直接回写状态 `CE` 及截断后的编译报错信息。
+   - **最小环境变量白名单（安全硬要求）**：无论是 `g++` 编译还是运行用户 `python`/`cpp` 代码，调用 `subprocess` 时**必须显式传入干净白名单 `env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": workdir, "TMPDIR": workdir}`**，严禁继承容器环境变量。
+   - **编译阶段**（针对 `cpp`）：使用 `g++ -O2 -std=c++17 main.cpp -o main` 编译，设置编译超时（如 10 秒）且**不可套用用户级 `RLIMIT_AS` 内存限制**（`g++` 虚拟地址空间较大，否则容易误判）；若编译失败，直接回写状态 `CE` 及截断后的编译报错信息。
    - **执行阶段（逐个运行测试用例）**：
-     - 通过 `subprocess.run` / `Popen`（`start_new_session=True`）启动受限子进程，使用 `preexec_fn` 设置 `resource.setrlimit`：
-       - `RLIMIT_CPU`：**必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`**（防止 1000ms 题目设 `1` 秒导致内核提前发 `SIGXCPU` 误判为 `RE`）；
-       - `RLIMIT_AS`：限制虚拟内存，**务必对 Python 设置最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`**；
-       - `RLIMIT_FSIZE`：限制输出文件大小（防爆盘）；
-     - 同时配置 wall-clock `timeout = time_limit_ms / 1000.0 + 0.2`，超时强杀整个进程组（`os.killpg`）并判定 `TLE`；**若进程因 `SIGXCPU` 或 `SIGKILL` 退出且耗时 `>= time_limit_ms`，同样必须判为 `TLE`**。
+     - **严禁在多线程进程中使用 `preexec_fn`**（Python 官方明确警告 `fork()+preexec_fn` 在多线程下可能永久死锁）：统一改用 `python:3.11-slim` 自带的 Linux 原生 `prlimit` 命令包裹执行（`prlimit --cpu=<cpu_sec> --as=<mem_bytes> --fsize=1048576 -- <cmd>`）：
+       - `--cpu`：**必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`**（防止 1000ms 题目设 `1` 秒导致内核提前发 `SIGXCPU` 误判为 `RE`）；
+       - `--as`：限制虚拟内存，**务必对 Python 设置最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`**；
+       - `--fsize`：限制输出文件大小（`1048576` 即 1MB 防爆盘）。
+     - **文件重定向防 OOM**：严禁使用 `stdout=PIPE` 捕获输出（死循环狂打输出会在截断前先撑爆 512MB 容器）；将 `stdout` 与 `stderr` 重定向到工作目录内的临时文件，运行结束后仅读取前 64KB（报错回写截断至 1KB）。
+     - **单次精确内存测量**：严禁使用 `resource.getrusage(resource.RUSAGE_CHILDREN)`（会被历史 `g++` 编译 200MB 峰值永久污染）；必须用 `os.wait4(proc.pid, 0)` 读取单次 `rusage.ru_maxrss`（Linux 下单位即为 KB），或安装 GNU `time` 包通过 `/usr/bin/time -f "%M"` 获取。
+     - 同时配置 wall-clock `timeout = time_limit_ms / 1000.0 + 0.2`（`start_new_session=True`），超时强杀整个进程组（`os.killpg`）并判定 `TLE`；**若进程因 `SIGXCPU` 或 `SIGKILL` 退出且耗时 `>= time_limit_ms`，同样必须判为 `TLE`**。
      - 输出比对与失败记录：**`WA`、`TLE`、`RE` 三种失败情况均须在首个失败用例处停止，并填充 `failed_case`**（`case_index` 为 **1-based** 编号，包含 `input`、`expected`、`actual`，超长字符串截断至 500 字符；`TLE`/`RE` 时 `actual` 填已捕获的 stdout 或 `""`，`error_output` 填截断至 1KB 的超时或报错信息）；`AC`/`CE`/`SE` 时 `failed_case` 传 `null`。
-     - 全部通过判定 `AC`，记录最大单个用例耗时 `time_ms` 和估计内存 `memory_kb`。
+     - 全部通过判定 `AC`，记录最大单个用例耗时 `time_ms` 和内存峰值 `memory_kb`。
 4. **完整状态机回写**（调用 `problem-submission` 所有 `/internal/v1/*` 接口必须携带请求头 `X-Internal-Token: <INTERNAL_API_TOKEN>`）：
    - 收到 MQ 消息后，先调 `PUT /internal/v1/submissions/{id}/status` 仅传 `{"status": "JUDGING"}`；
    - 调 `GET /internal/v1/problems/{pid}/testcases` 获取测试用例；
@@ -88,13 +91,13 @@
 1. `cd services/judge-worker && pytest -v`：
    - 必须覆盖 `python` 与 `cpp` 的 `AC`、`WA`、`TLE`（含第 5 题 `time_limit_ms=1000` 死循环必须精准判为 `TLE` 而非 `RE`）、`RE`（如 `1/0`）、`CE`（C++ 语法错误）、`/internal/v1/judge/dry-run` 鉴权、缺省/空串 `expected_output` 行为，以及非法参数返回 HTTP `400` + `code: 40001`。
 2. `docker build -t oj-judge-worker:test ./services/judge-worker` 构建成功。
-3. 多副本扩容测试：`docker compose ... up -d --scale judge-worker=3` 确认 3 个容器均正常启动无端口冲突。
+3. 多副本扩容测试：`docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --scale judge-worker=3` 确认 3 个容器均正常启动无端口冲突。
 
 ---
 
 ## 5. 拆解执行清单（按先后顺序勾选）
 
-- [ ] **Step 1 隔离沙箱核心逻辑**：切出 `feat/judge-lgf`，实现支持 `python` 和 `cpp`（`g++` 编译）的子进程沙箱、`resource.setrlimit`（含 `RLIMIT_CPU` 整秒兜底）与 `os.killpg` 超时强杀，严格区分 8 种状态并截断超长输出。
+- [ ] **Step 1 隔离沙箱核心逻辑**：切出 `feat/judge-lgf`，实现支持 `python` 和 `cpp`（`g++` 编译）的沙箱，落实 `prlimit`（含 `RLIMIT_CPU` 整秒兜底）、最小 `env` 白名单、文件重定向、`os.wait4` 内存测量与 `os.killpg` 超时强杀，严格区分 8 种状态并截断超长输出。
 - [ ] **Step 2 内部试运行与 MQ 消费**：实现 FastAPI 全局异常处理器、`/health`、`/metrics`、`/internal/v1/judge/dry-run`，以及受 `JUDGE_CONCURRENCY` 信号量保护的后台 RabbitMQ 消费协程（`prefetch=1` + Manual Ack + 状态回写）。
 - [ ] **Step 3 Nacos 注册与容器安全加固**：接入 Nacos 注册（支持 `REGISTER_IP` 与 `"public"`->`""`），编写非 root 用户 `Dockerfile`，确认 Compose 中不绑定宿主机端口。
 - [ ] **Step 4 单测与本地扩容验证**：跑通 `pytest -v`（覆盖 AC/WA/TLE/RE/CE 与 `dry-run`），验证 `--scale judge-worker=3` 多副本无冲突运行，生成 `SOURCE_STRUCTURE.md` 与 `DEFENSE_QA.md` 并提 PR。

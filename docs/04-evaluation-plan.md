@@ -16,7 +16,7 @@
 ├── 可用性与容错 (Availability)
 │   └── 局部故障隔离: AI Agent 或外部 LLM 挂掉不影响主判题链路 [H, H] -> 熔断器 + 独立超时
 ├── 安全性与资源隔离 (Security & Isolation)
-│   └── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> 沙箱 rlimit + 容器限额
+│   └── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> prlimit + 容器限额 + 最小环境变量白名单
 └── 可修改性 (Modifiability)
     └── 异构扩展: 独立替换 AI 模型或新增判题语言不影响其他服务 [M, M] -> REST 契约 + 异构微服务
 ```
@@ -31,7 +31,7 @@
 | **S1** | **性能（削峰）** | 50 个并发用户同时提交代码 | 正常运行时，题库服务与 MQ 正常（压测调高限流阈值） | `problem-submission` + RabbitMQ | 提交接口不等待编译运行，直接入库并投递 MQ，**P99 响应时间 < 100ms，错误率 0%** | 异步事件驱动架构 |
 | **S2** | **可扩展性** | 积压 60 份耗时代码判题任务（如第 5 题质数统计） | 华为云或本地 Docker 环境 | `judge-worker` | 仅将 `judge-worker` 副本数从 **1 扩至 2 再扩至 4**，总耗时显著下降，任务全部正确消费不重复不丢失 | 无状态容器 + MQ `Prefetch=1` 竞争消费 |
 | **S3** | **可用性（容错）** | 手动 `docker stop oj-ai-agent` 模拟 AI 服务宕机 | 用户持续访问看题、提交与诊断功能 | `gateway-auth`（`gobreaker`） | 网关触发熔断并返回友好降级提示（`50301`），**看题与代码提交判题功能 100% 正常** | 故障隔离 + 熔断降级机制 |
-| **S4** | **安全性（隔离）** | 用户恶意提交 `while True: pass` 死循环或分配大数组代码 | 判题沙箱运行中 | `judge-worker` | 沙箱在 `time_limit_ms` 附近强杀子进程并上报 `TLE`/`RE`，**同容器后续正常提交与主站 API 无卡顿** | 容器资源限额 + 子进程 `setrlimit` + 超时强杀 |
+| **S4** | **安全性（隔离）** | 用户恶意提交 `while True: pass`、分配大数组或 `print(os.environ)` 探密代码 | 判题沙箱运行中 | `judge-worker` | 沙箱在 `time_limit_ms` 附近强杀子进程并上报 `TLE`/`RE`，**无法获取全栈密钥，同容器后续正常提交与主站 API 无卡顿** | 容器资源限额 + `prlimit` + 最小环境变量白名单 + 文件重定向 |
 | **S5** | **可修改性/缓存性能** | 重复请求同一道题与相同错误代码的 AI 诊断 | 高频访问场景 | `problem-submission` & `ai-agent` | Redis 缓存命中后，题目详情延迟显著下降，AI 诊断响应由数秒降至几十毫秒，LLM Token 消耗归零 | 旁路缓存（Cache-Aside） |
 
 ---
@@ -42,12 +42,14 @@
    - **选择**：代码提交采用 RabbitMQ 异步判题（最终一致性），且题目详情与提交终态接入 Redis 缓存。
    - **收益**：用户提交请求 P99 从数秒（同步判题）骤降至几十毫秒，系统不会因判题阻塞线程池。
    - **代价**：前端需要短暂轮询结果（约 1 秒延迟），且管理员新增题目时必须主动失效 `oj:problems:list` 缓存，增加了代码复杂度。
-2. **权衡点 T2（容器级隔离安全性 vs. 虚拟机内存开销与启动速度）**：
-   - **选择**：在受限 Docker 容器内使用非 root 受限子进程 + `setrlimit` 跑代码，而非每次判题通过 `docker.sock` 动态拉起新 Docker 容器（Docker-in-Docker）。
-   - **收益**：每次判题启动耗时控制在 20~50ms，不需要向判题容器暴露高危的宿主机 Docker Daemon 权限，且 VMware 虚拟机内存可控。
-   - **代价**：进程级隔离强度略低于独立微虚拟机（如 Firecracker），但通过外层容器 `mem_limit=512m`、`pids_limit=64`、`no-new-privileges` 满足课程安全边界。
-3. **敏感点 S1（`Prefetch` 与数据库连接池）**：
-   - 若 RabbitMQ 消费者一次预取太多任务（如 `prefetch=100`），会导致单个扩容的新副本抢不到任务；必须锁死 `prefetch=1` 才能保证多副本负载均衡。
+2. **权衡点 T2（轻量容器内隔离安全性 vs. 虚拟机内存开销与启动速度）**：
+   - **选择**：在受限 Docker 容器内使用非 root 用户 + `prlimit` 资源限制 + 干净 `env` 白名单 + 文件重定向跑代码，而非每次判题通过 `docker.sock` 动态拉起新 Docker 容器（Docker-in-Docker）。
+   - **收益**：每次判题启动耗时控制在 20~50ms，不需要向判题容器暴露高危的宿主机 Docker Daemon 权限，VMware 虚拟机内存可控；且通过剥离 `judge-worker` 全量 `.env` 和子进程环境变量白名单防止直接窃密。
+   - **代价与演进边界**：同容器进程级隔离与 `oj-net` 内网仍存在同 UID `/proc` 与内网可达边界，但通过外层容器 `mem_limit=512m`、`pids_limit=128`、`no-new-privileges` 满足课程安全边界；生产环境可进一步替换为 `nsjail`/`isolate` + `--network=none` + 独立低权 UID。
+3. **敏感点 SP1（`Prefetch` 与 `JUDGE_CONCURRENCY` 并发背压）**：
+   - 若 RabbitMQ 消费者一次预取太多任务（如 `prefetch=100`），会导致单个扩容的新副本抢不到任务；必须锁死 `prefetch=1` 并配合 `Semaphore(JUDGE_CONCURRENCY=1)`，才能既保证多副本负载均衡又防止单容器并发 `g++` 编译 OOM。
+4. **敏感点 SP2（OpenGauss 连接池与内存参数配置）**：
+   - OpenGauss 5.0 默认 `max_process_memory` 按裸机（10~12GB）分配，在 8GB VMware 虚拟机与 4C8G 云主机中需显式调低 `shared_buffers = 256MB`、`max_process_memory = 3GB` 并合理限制 Go 服务数据库连接池上限，防止高并发无缓存查询时触发 OOM。
 
 ---
 
@@ -57,7 +59,7 @@
 > 1. 所有性能实验在 `LLM_MOCK_MODE=true` 下使用 `Locust` 执行（避免打爆外部大模型配额）；
 > 2. 压测前在 `.env` 中临时调高 `RATE_LIMIT_SUBMIT_PER_MIN=1000`（或由 `locustfile.py` 并发使用多个账号），避免单用户 20 次/分限流触发 `42901` 影响吞吐测量；测完记得改回默认值 `20`。
 
-### 实验一：Redis 缓存命中对比测试（对应场景 S1/S5）
+### 实验一：Redis 缓存命中对比测试（对应场景 S5 及效用树“热点读取延迟”）
 测试接口：`GET /api/v1/problems/1`，并发数 `50`，持续 `30s`。  
 *操作方式*：通过修改 `problem-submission` 的环境变量 `CACHE_ENABLED=false` 与 `CACHE_ENABLED=true` 切换对比（**不要停掉 Redis 容器**，否则会引入连接失败报错干扰延迟基线）。
 

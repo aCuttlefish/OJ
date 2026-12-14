@@ -48,9 +48,14 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 3. **资源清单**（两台机器务必放在**同一个 VPC 和子网**下）：
    - **ECS-1（核心控制与数据节点）**：按需，4核 8G，Ubuntu 22.04，40GB 系统盘。绑定一个弹性公网 IP（EIP），**带宽务必选“按流量计费”，峰值 5M**（千万不要选“按固定带宽包月”）。
    - **ECS-2（独立判题计算节点）**：按需，2核 4G，Ubuntu 22.04，40GB 系统盘。如券余额充足可绑按流量 EIP 方便拉镜像和 SSH；也可以不绑公网 IP，通过 ECS-1 跳板机 SSH 登录。
-   - **安全组规则**：
-     - ECS-1 对公网只开放 `22`（SSH）、`80`（前端）、`8080`（网关演示，可选）、`3001`（Grafana 展示，答辩时可临时放开）；
+   - **安全组与安全加固（务必遵守）**：
+     - ECS-1 对公网只开放 `22`（SSH）、`80`（前端）、`8080`（网关演示，可选）；**严禁对公网 `0.0.0.0/0` 暴露 Nacos（`8848`）、RabbitMQ（`15672`）与 Redis（`6379`）**；
+     - 云端 `.env` 请务必设置非空 `REDIS_PASSWORD`，并保持 `PROBLEM_SERVICE_PORT=8081`、`JUDGE_WORKER_PORT=8083` 默认值；如 ECS-1 宿主机开启了 `ufw` 防火墙，需关闭或放行 Docker 网段回环流量，避免 `ECS1_REGISTER_IP` 产生 hairpin NAT 拦截；
      - ECS-1 与 ECS-2 **同一安全组内网全放通**（确保 VPC 内可互通 `5672` RabbitMQ、`8848`/`9848` Nacos、`8081` 题库服务及 `8083` ECS-2 `judge-lb` 端口）。
+   - **安全演示云端控制台（SSH 隧道转发）**：在本地电脑执行以下命令，即可通过浏览器安全访问云端 Nacos、RabbitMQ 与 Grafana 控制台而无需放开公网端口：
+     ```bash
+     ssh -N -L 8848:127.0.0.1:8848 -L 15672:127.0.0.1:15672 -L 3001:127.0.0.1:3001 root@<ECS1_EIP>
+     ```
 
 ### 2.2 推送镜像至华为云 SWR（满足录屏与文档要求）
 1. 在华为云控制台打开 **容器镜像服务 SWR -> 创建组织（例如 `bit-oj`）-> 生成登录指令**。
@@ -118,6 +123,6 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
    - 点击 **AI Debug 诊断**：录下前端实时流式显示 Agent 调用 `get_submission_context` 拿错因、生成筛法代码并调用 `run_dry_judge` 在沙箱实测耗时，最后复制优化代码重新提交变成 `AC`；
    - 演示死循环/编译错误（`CE`）的正确识别。
 4. **【11:30 - 15:00】本地/云端部署、扩容与容错管理**：
-   - 打开 Nacos 控制台展示 4 个异构服务均健康在线；打开 RabbitMQ 控制台展示队列与消费者数量；
+   - 打开 Nacos 控制台（云端环境通过 SSH 隧道 `http://localhost:8848/nacos` 打开）展示 4 个异构服务均健康在线；打开 RabbitMQ 控制台（`http://localhost:15672`）展示队列与消费者数量；
    - 终端执行 `--scale judge-worker=3`（本地网络 Nacos 可直接看到 3 个独立实例；云端双机模式下可在 `docker compose ps` 和 RabbitMQ Consumers 页看到 3 个并发消费者，Nacos 中由 `judge-lb` 对外暴露 `ECS2_PRIVATE_IP:8083`）；
    - 执行 `docker stop oj-ai-agent`，在前端点 AI 诊断展示网关快速熔断提示（`50301`），同时重新提交一道题证明主判题链路完全正常（最后 `docker start oj-ai-agent` 恢复）。

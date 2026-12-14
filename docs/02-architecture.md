@@ -15,9 +15,9 @@
 
 2. **关键技术栈清单**
    - **API 网关与服务治理**：Go 1.22、Gin、`httputil.ReverseProxy`、`sony/gobreaker`（熔断器）、Nacos SDK
-   - **业务与持久化**：Go 1.22、OpenGauss 5.0.0（PostgreSQL 协议兼容）、Redis 7、RabbitMQ 3.13（`amqp091-go`）
+   - **业务与持久化**：Go 1.22、Gin、OpenGauss 5.0.0（PostgreSQL 协议兼容）、Redis 7（`go-redis`）、RabbitMQ 3.13（`amqp091-go`）、Nacos SDK
    - **AI Agent**：Python 3.11、FastAPI、OpenAI-compatible Async SDK（Function Calling + SSE）、`httpx`、`redis`
-   - **弹性判题沙箱**：Python 3.11、FastAPI、`aio-pika` / `pika`、`subprocess` + `resource.setrlimit`、`g++`
+   - **弹性判题沙箱**：Python 3.11、FastAPI、`aio-pika` / `pika`、`prlimit` + `subprocess`、`g++`
    - **前端与监控**：Vue 3 + Vite + Nginx、Prometheus + Grafana
 
 ---
@@ -128,10 +128,10 @@ sequenceDiagram
     A->>A: 校验 submission.user_id 归属权 (40401/40301 直接返回HTTP JSON)
     A->>A: 若已达终态，检查 Redis 缓存 oj:ai:cache:{sha256}
     A-->>U: 立即返回 HTTP 200 SSE 响应头
-    A->>L: 发送题目上下文 + Function Definitions
+    A->>L: 发送 submission_id、用户提问与 Function Definitions (不提前塞代码全文)
     L-->>A: 返回 tool_call: get_submission_context(submission_id)
     A-->>U: SSE event: tool_call
-    A-->>U: SSE event: tool_result (复用前置校验的上下文)
+    A-->>U: SSE event: tool_result (校验参数==req.submission_id 防IDOR，复用前置上下文)
     A->>L: 回传上下文，请求生成修复代码或边界用例
     L-->>A: 返回 tool_call: run_dry_judge(language, code, stdin)
     A-->>U: SSE event: tool_call
@@ -187,19 +187,24 @@ flowchart LR
 
 在架构实现阶段，以下六个技术细节已提前锁定在设计中，各服务必须严格遵守：
 
-1. **OpenGauss 5.0 语法、空串兼容、权限与驱动**：
+1. **OpenGauss 5.0 语法、空串兼容、权限、内存与 Go 驱动兼容**：
    - OpenGauss 5.0 基于 PostgreSQL 9.2 内核，**不支持** `ON CONFLICT (...) DO NOTHING`，初始化 SQL 必须使用原生 `ON DUPLICATE KEY UPDATE NOTHING`；
-   - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此底座 Compose 通过 `OTHER_PG_CONF` 且 SQL 顶部显式开启 `behavior_compat_options = 'accept_empty_str'`；
+   - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此底座 Compose 通过 `OTHER_PG_CONF`、SQL 顶部及 `zz_grant_permissions.sh` 多重开启 `behavior_compat_options = 'accept_empty_str'`；
    - 容器初始化脚本由超管 `omm` 执行，末尾通过 `zz_grant_permissions.sh` 动态向应用用户授予库、Schema、表及自增序列权限；
-   - JSON 字段统一定义为 `TEXT` 类型；`opengauss:5.0.0` 容器默认采用 `md5` 认证（`sslmode=disable` 可直接用标准 Go `pgx`/`lib/pq` 驱动连接，裸机部署则多为 `sha256`）。
+   - **Go 驱动选型**：OpenGauss 5.0 原生默认使用自研 `sha256` 认证，且内核基于 PG 9.2（stock `jackc/pgx/v5` 的 Extended Query 与 `pg_type` 探测存在兼容隐患）。首选官方 `database/sql` + `gitcode.com/opengauss/openGauss-connector-go-pq`（或 `github.com/HuaweiCloudDeveloper/gaussdb-go`）；若使用标准 `lib/pq`，须在 `docker-compose.infra.yml` 锁定 `GS_HOST_AUTH_METHOD=md5` 与 `password_encryption_type = 1`；若执意使用 `pgx/v5`，必须强制开启 `pgx.QueryExecModeSimpleProtocol`；
+   - **内存约束**：通过 `OTHER_PG_CONF` 显式限制 `shared_buffers = 256MB`、`max_process_memory = 3GB` 及容器 `mem_limit: 3g`，防止 8GB VMware 虚拟机 OOM。
 2. **Nacos 2.x 默认命名空间映射**：
    - Nacos 控制台界面显示的默认命名空间名称为 `public`，但在底层 API 及 Go/Python SDK 中对应的真实 `namespaceId` 为**空字符串 `""`**，必须将 `NACOS_NAMESPACE` 置空并在代码中把 `"public"` 规范化为 `""`。
 3. **Go 网关代理 SSE 流式输出的缓冲问题**：
    - Go 标准库 `httputil.ReverseProxy` 默认不会立即刷新响应流，会导致 `ai-agent` 的流式打字机效果卡到结束才一次性吐出。
    - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 60s`（不设总请求超时以免截断长流）。
-4. **Python `RLIMIT_AS` 虚拟内存与 `RLIMIT_CPU` 整秒陷阱**：
-   - Python 解释器启动时动态链接库映射就会占用数十 MB 虚拟地址空间，因此 `RLIMIT_AS` 必须设最低兜底 `max(memory_limit_mb, 256) * 1024 * 1024`。
-   - `RLIMIT_CPU` 仅接受整数秒；若对 1000ms 的题目设置 `RLIMIT_CPU=1`，内核会在 1.00s 先于 `subprocess` 的 wall-clock 超时发 `SIGXCPU` 强杀导致误判为 `RE`。因此必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。
+4. **判题沙箱多线程限制、内存测量与 `RLIMIT_CPU` 整秒陷阱**：
+   - **禁止在多线程进程中使用 `preexec_fn`**：`judge-worker` 同时运行 FastAPI、RabbitMQ Consumer 与 Nacos 心跳线程，Python `fork()+preexec_fn` 存在死锁风险。统一改用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576 -- <cmd>`（且 `g++` 编译阶段不套用用户内存限制）；
+   - `stdout`/`stderr` 重定向到临时目录文件后仅读前 64KB，避免 `stdout=PIPE` 撑爆 512MB 容器；`memory_kb` 通过 `os.wait4`（或 `/usr/bin/time -f "%M"`）单次获取，禁止使用会被历史 `g++` 编译污染的 `RUSAGE_CHILDREN`；
+   - `RLIMIT_CPU` 仅接受整数秒，必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。
 5. **Judge Worker 水平扩容与双机通信设计**：
    - `judge-worker` 在 Compose 中严禁绑定宿主机 `ports:`，只 `expose: ["8083"]` 以支持 `--scale judge-worker=N`；
    - 在单机 Compose 中，各服务通过 `oj-net` 直接互通；在华为云 ECS-2 独立节点部署时，通过轻量 `judge-lb`（Nginx 监听宿主机 `8083:8083`，利用 Docker 内置 DNS `127.0.0.11` 动态代理到各 `judge-worker` 副本），同时 ECS-1 注入 `ECS1_REGISTER_IP=<ECS-1内网IP>`，保证双机跨节点双向可达。
+6. **判题沙箱最小权限隔离（防环境变量窃密）**：
+   - `docker-compose.app.yml` 与 `docker-compose.judge-node.yml` 严禁把全量 `.env` 挂给 `judge-worker`，确保其容器内完全不存在 `LLM_API_KEY`、`JWT_SECRET`、`OPENGAUSS_PASSWORD` 等无关密钥；
+   - 编译与运行用户代码的 `subprocess` 仅传入最小干净 `env` 白名单（`PATH`、`HOME`、`TMPDIR`），彻底防止用户代码通过 `print(os.environ)` 泄露配置。

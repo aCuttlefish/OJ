@@ -20,10 +20,10 @@
 
 | 成员 | 分支 | 允许修改的代码/部署目录 | 对应的任务书 |
 | :--- | :--- | :--- | :--- |
-| 陈宏伟 | `feat/gateway-chw` | `services/gateway-auth/`、`frontend/`、`docs/01-requirements.md`、`docs/02-architecture.md` | `docs/tasks/task-1-chenhongwei-gateway.md` |
-| 彭启诚 | `feat/problem-pqc` | `services/problem-submission/`、`deploy/sql/`、`deploy/docker-compose.infra.yml` | `docs/tasks/task-2-pengqicheng-problem.md` |
-| 武瑷恬 | `feat/agent-wat` | `services/ai-agent/` | `docs/tasks/task-3-wuaitian-ai-agent.md` |
-| 刘罡甫 | `feat/judge-lgf` | `services/judge-worker/`、`deploy/docker-compose.app.yml`、`deploy/docker-compose.judge-node.yml`、`deploy/prometheus/`、`deploy/nginx/`、`deploy/locust/`、`docs/04-evaluation-plan.md`、`docs/05-deployment-guide.md` | `docs/tasks/task-4-liugangfu-judge-deploy.md` |
+| 陈宏伟 | `feat/gateway-chw` | `services/gateway-auth/`、`frontend/`、`docs/01-requirements.md`、`docs/02-architecture.md`、`docs/06-detailed-design.md`（网关/前端章节） | `docs/tasks/task-1-chenhongwei-gateway.md` |
+| 彭启诚 | `feat/problem-pqc` | `services/problem-submission/`、`deploy/sql/`、`deploy/docker-compose.infra.yml`、`docs/06-detailed-design.md`（数据库/题库章节） | `docs/tasks/task-2-pengqicheng-problem.md` |
+| 武瑷恬 | `feat/agent-wat` | `services/ai-agent/`、`docs/06-detailed-design.md`（AI Agent 章节） | `docs/tasks/task-3-wuaitian-ai-agent.md` |
+| 刘罡甫 | `feat/judge-lgf` | `services/judge-worker/`、`deploy/docker-compose.app.yml`、`deploy/docker-compose.judge-node.yml`、`deploy/prometheus/`、`deploy/nginx/`、`deploy/locust/`、`docs/04-evaluation-plan.md`、`docs/05-deployment-guide.md`、`docs/06-detailed-design.md`（判题沙箱章节） | `docs/tasks/task-4-liugangfu-judge-deploy.md` |
 
 **禁止越界修改其他成员负责的 `services/*` 目录。**
 

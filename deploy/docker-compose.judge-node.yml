@@ -7,8 +7,7 @@
 #      负载均衡转发到各 judge-worker 副本；
 #   3. 设置 NACOS_DEREGISTER_ON_EXIT=false，避免多副本共用同一 ECS2_PRIVATE_IP:8083
 #      时单个副本缩容/重启误把共享 Nacos 实例整条摘除；
-#   4. 请确保 ECS-1 的 .env 已设置 ECS1_REGISTER_IP=<ECS-1内网IP>，且 ECS-2 的 .env
-#      中的 INTERNAL_API_TOKEN、RABBITMQ_*、DISCOVERY_MODE、NACOS_* 与 ECS-1 一致。
+#   4. 最小权限隔离: 不挂载全量 env_file，仅显式注入判题必需的 MQ / Nacos / 内部令牌变量。
 # 使用方法:
 #   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env pull
 #   docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --scale judge-worker=2
@@ -22,26 +21,38 @@ services:
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     restart: unless-stopped
-    env_file:
-      - ../.env
     environment:
+      APP_ENV: ${APP_ENV:-huawei}
       SERVICE_NAME: judge-worker
       SERVICE_PORT: 8083
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-nacos}
       # 通过 VPC 内网 IP 连接 ECS-1 上的核心组件（未填则立即报错拦截）
       RABBITMQ_HOST: ${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_USER: ${RABBITMQ_USER:-oj_mq}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-OjMqPass@2026}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-oj.judge.exchange}
+      RABBITMQ_QUEUE: ${RABBITMQ_QUEUE:-oj.judge.queue}
+      RABBITMQ_ROUTING_KEY: ${RABBITMQ_ROUTING_KEY:-judge.task}
       NACOS_ADDR: ${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}:8848
-      PROBLEM_SERVICE_URL: http://${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}:${PROBLEM_SERVICE_PORT:-8081}
+      NACOS_NAMESPACE: ${NACOS_NAMESPACE:-}
+      NACOS_GROUP: ${NACOS_GROUP:-DEFAULT_GROUP}
+      NACOS_DEREGISTER_ON_EXIT: "false"
       # 向 ECS-1 的 Nacos 注册 ECS-2 宿主机内网 IP（指向 judge-lb 监听的 8083 端口）
       REGISTER_IP: ${ECS2_PRIVATE_IP:?ECS2_PRIVATE_IP is required}
-      # 多副本共用同一宿主机 IP:8083，关闭单副本退出自动摘除
-      NACOS_DEREGISTER_ON_EXIT: "false"
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-replace-with-strong-internal-token-2026}
+      PROBLEM_SERVICE_URL: http://${ECS1_PRIVATE_IP:?ECS1_PRIVATE_IP is required}:${PROBLEM_SERVICE_PORT:-8081}
+      JUDGE_DEFAULT_TIME_MS: ${JUDGE_DEFAULT_TIME_MS:-2000}
+      JUDGE_DEFAULT_MEMORY_MB: ${JUDGE_DEFAULT_MEMORY_MB:-256}
+      JUDGE_CONCURRENCY: ${JUDGE_CONCURRENCY:-1}
     expose:
       - "8083"
     networks:
       - judge-net
     mem_limit: 512m
     cpus: "1.0"
-    pids_limit: 64
+    pids_limit: 128
     security_opt:
       - no-new-privileges:true
 
