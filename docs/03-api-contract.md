@@ -378,6 +378,7 @@
 1. **沙箱试运行接口（供 `ai-agent` 验证生成用例或修复代码）**：
    `POST /internal/v1/judge/dry-run`
    - 字段规则：`stdin` 可选（默认 `""`）；`expected_output` 可选（未传、`null` 或空字符串 `""` 时均跳过输出比对，只要进程退出码为 `0` 即返回 `AC`）；`time_limit_ms` 可选（默认读 `JUDGE_DEFAULT_TIME_MS=2000`）；`memory_limit_mb` 可选（默认读 `JUDGE_DEFAULT_MEMORY_MB=256`）。
+   - `code` 长度上限：与外部提交接口一致，按环境变量 `JUDGE_MAX_CODE_BYTES`（默认 `65536`）校验；`code` 为空或超限时返回 HTTP `400` + `code: 40001`（`judge-worker` 容器 Compose 编排须同步注入该环境变量，防止 LLM 生成的超长代码撑爆 512MB 判题容器）。
    - 状态码规则：无论被测代码跑出 `AC`、`WA`、`TLE`、`RE` 还是 `CE`，接口均返回 **HTTP `200` + `code: 0`**，实际判题结论在 `data.status`，编译或运行报错在 `data.stderr`。
    - Request:
      ```json
