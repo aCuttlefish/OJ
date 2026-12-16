@@ -1,0 +1,377 @@
+"""ai-agent 服务入口：FastAPI 应用、生命周期管理、路由注册。"""
+
+from __future__ import annotations
+
+import logging
+import re
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from .agent import AgentResult, BaseAgent
+from .cache import CacheBackend, RedisCache
+from .clients import JudgeClient, ProblemClient
+from .config import AI_CACHE_TTL_SECONDS, SERVICE_NAME, Settings
+from .envelope import (
+    CODE_FORBIDDEN,
+    CODE_LLM_DEGRADED,
+    CODE_OK,
+    CODE_UNAUTHORIZED,
+    ApiError,
+    current_request_id,
+    envelope,
+    json_error,
+)
+from .errors import install_exception_handlers
+from .llm import LLMBackend, OpenAIBackend, UnavailableBackend
+from .nacos import NacosClient, NacosRegistry
+from .observability import (
+    AI_CACHE_HITS_TOTAL,
+    AI_CACHE_MISSES_TOTAL,
+    AI_DIAGNOSE_REQUESTS_TOTAL,
+    ObservabilityMiddleware,
+    metrics_payload,
+)
+from .resolver import ServiceResolver
+from .schemas import DiagnoseRequest
+from .service import DiagnoseService, compute_cache_key, is_terminal_status
+from .sse import (
+    EVENT_DONE,
+    EVENT_ERROR,
+    EVENT_TOKEN,
+    SSE_CONTENT_TYPE,
+    SSE_HEADERS,
+    sse_event,
+)
+
+logger = logging.getLogger("ai_agent")
+
+_POSITIVE_INT_RE = re.compile(r"^[0-9]+$")
+
+
+# --------------------------------------------------------------------------- #
+# 运行时依赖容器
+# --------------------------------------------------------------------------- #
+class Runtime:
+    """一次进程运行所需的全部依赖（便于测试时注入替身）。"""
+
+    def __init__(
+        self,
+        settings: Settings,
+        resolver: ServiceResolver,
+        problem_client: ProblemClient,
+        judge_client: JudgeClient,
+        cache: CacheBackend,
+        llm_backend: LLMBackend | None,
+        nacos_registry: NacosRegistry | None,
+        service: DiagnoseService,
+    ) -> None:
+        self.settings = settings
+        self.resolver = resolver
+        self.problem_client = problem_client
+        self.judge_client = judge_client
+        self.cache = cache
+        self.llm_backend = llm_backend
+        self.nacos_registry = nacos_registry
+        self.service = service
+
+    async def start(self) -> None:
+        if self.nacos_registry is not None:
+            await self.nacos_registry.start()
+        if not await self.cache.ping():
+            logger.warning("Redis 不可达：诊断缓存自动降级为 fail-open（不影响主流程）")
+
+    async def shutdown(self) -> None:
+        if self.nacos_registry is not None:
+            await self.nacos_registry.stop()
+        await self.problem_client.close()
+        await self.judge_client.close()
+        await self.cache.close()
+        close = getattr(self.llm_backend, "close", None)
+        if callable(close):
+            await close()
+
+
+def build_runtime(
+    settings: Settings,
+    *,
+    problem_transport=None,
+    judge_transport=None,
+    cache: CacheBackend | None = None,
+    llm_backend: LLMBackend | None = None,
+    nacos_client: NacosClient | None = None,
+) -> Runtime:
+    nacos_registry: NacosRegistry | None = None
+    if settings.use_nacos:
+        nacos_registry = NacosRegistry(settings, nacos_client or NacosClient(settings))
+    resolver = ServiceResolver(settings, nacos_registry)
+
+    problem_client = ProblemClient(settings, resolver, transport=problem_transport)
+    judge_client = JudgeClient(settings, resolver, transport=judge_transport)
+    cache_backend: CacheBackend = cache or RedisCache(settings.redis_url)
+
+    backend = llm_backend
+    if backend is None and not settings.llm_mock_mode:
+        if not settings.llm_api_key:
+            backend = UnavailableBackend("LLM_API_KEY 未配置，无法调用云端大模型")
+            logger.warning("LLM_MOCK_MODE=false 但未配置 LLM_API_KEY，真实模式将直接走 50302 规则降级")
+        else:
+            try:
+                backend = OpenAIBackend(settings)
+            except Exception as exc:  # pragma: no cover - 依赖缺失等极端情况
+                backend = UnavailableBackend(f"无法初始化 OpenAI 客户端：{exc}")
+                logger.warning("初始化 OpenAI 客户端失败：%s", exc)
+
+    service = DiagnoseService(
+        settings=settings,
+        problem_client=problem_client,
+        judge_client=judge_client,
+        cache=cache_backend,
+        llm_backend=backend,
+    )
+    return Runtime(
+        settings=settings,
+        resolver=resolver,
+        problem_client=problem_client,
+        judge_client=judge_client,
+        cache=cache_backend,
+        llm_backend=backend,
+        nacos_registry=nacos_registry,
+        service=service,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 工具函数
+# --------------------------------------------------------------------------- #
+def parse_user_id(raw: str | None) -> int | None:
+    """校验 X-User-Id 为正整数；缺失或非法返回 None。"""
+    if raw is None:
+        return None
+    value = raw.strip()
+    if not _POSITIVE_INT_RE.match(value):
+        return None
+    parsed = int(value)
+    return parsed if parsed > 0 else None
+
+
+def _same_id(left, right) -> bool:
+    try:
+        return int(left) == int(right)
+    except (TypeError, ValueError):
+        return str(left) == str(right)
+
+
+def _cache_data_for_response(cached: dict, *, cached_hit: bool) -> dict:
+    return {
+        "analysis": cached.get("analysis") or "",
+        "suggested_code": cached.get("suggested_code") or "",
+        "tool_trace": cached.get("tool_trace") or [],
+        "cached": cached_hit,
+        "mock": bool(cached.get("mock")),
+        "degraded": False,
+    }
+
+
+async def _drain_agent(agent: BaseAgent) -> tuple[AgentResult, dict | None]:
+    """非流式模式：把事件流消费完，只保留结构化结果。"""
+    error_data: dict | None = None
+    async for event in agent.events():
+        if event["event"] == EVENT_ERROR:
+            error_data = event["data"]
+    return agent.result, error_data
+
+
+async def _sse_from_cache(cached: dict):
+    analysis = cached.get("analysis") or ""
+    if analysis:
+        yield sse_event(EVENT_TOKEN, {"content": analysis})
+    yield sse_event(EVENT_DONE, {"cached": True, "mock": bool(cached.get("mock"))})
+
+
+async def _sse_from_agent(agent: BaseAgent, runtime: Runtime, cache_key: str, terminal: bool):
+    """把 Agent 事件流编码成 SSE，并在正常结束时写回 Redis 缓存。"""
+    try:
+        async for event in agent.events():
+            name = event["event"]
+            if name == EVENT_DONE:
+                # 先落缓存再发 done：避免客户端收到 done 后立刻断开导致缓存没写进去
+                result = agent.result
+                if terminal and not result.degraded and result.analysis:
+                    await runtime.service.cache_put(
+                        cache_key, result.cache_payload(), AI_CACHE_TTL_SECONDS
+                    )
+            yield sse_event(name, event["data"])
+            if name in (EVENT_ERROR, EVENT_DONE):
+                # 降级协议：token（至少一条）→ error → 关闭流；正常则 done 后关闭
+                return
+    except Exception as exc:  # pragma: no cover - 流已开始，只能按降级协议收尾
+        logger.exception("SSE 事件流异常中止 request_id=%s err=%s", current_request_id(), exc)
+        yield sse_event(
+            EVENT_ERROR,
+            {"code": CODE_LLM_DEGRADED, "message": "诊断流异常中断，请稍后重试", "degraded": True},
+        )
+
+
+# --------------------------------------------------------------------------- #
+# 应用工厂
+# --------------------------------------------------------------------------- #
+def create_app(
+    settings: Settings | None = None,
+    *,
+    problem_transport=None,
+    judge_transport=None,
+    cache: CacheBackend | None = None,
+    llm_backend: LLMBackend | None = None,
+    nacos_client: NacosClient | None = None,
+) -> FastAPI:
+    """构造 FastAPI 应用；所有外部依赖都可注入替身，方便自动化测试。"""
+    settings = settings or Settings.from_env()
+    runtime = build_runtime(
+        settings,
+        problem_transport=problem_transport,
+        judge_transport=judge_transport,
+        cache=cache,
+        llm_backend=llm_backend,
+        nacos_client=nacos_client,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        logger.info("ai-agent 启动配置：%s", settings.loggable())
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.shutdown()
+
+    app = FastAPI(
+        title="OJ AI Debug Agent",
+        description="在线代码评测系统 AI 诊断服务（Function Calling + SSE + 降级）",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+    app.state.runtime = runtime
+
+    app.add_middleware(ObservabilityMiddleware)
+    install_exception_handlers(app)
+
+    # --------------------------- 观测端点 --------------------------- #
+    @app.get("/health", include_in_schema=False)
+    async def health() -> JSONResponse:
+        """扁平 JSON 健康检查；Redis 断开时返回 HTTP 200 + degraded。"""
+        redis_ok = await runtime.cache.ping()
+        dependencies: dict[str, str] = {"redis": "ok" if redis_ok else "down"}
+        status = "ok" if redis_ok else "degraded"
+        if runtime.nacos_registry is not None:
+            nacos_ok = runtime.nacos_registry.registered
+            dependencies["nacos"] = "ok" if nacos_ok else "down"
+            if not nacos_ok:
+                status = "degraded"
+        body = {
+            "status": status,
+            "service": settings.service_name,
+            "dependencies": dependencies,
+        }
+        return JSONResponse(status_code=200, content=body)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        payload, content_type = metrics_payload()
+        return Response(content=payload, headers={"Content-Type": content_type})
+
+    # --------------------------- 核心诊断接口 --------------------------- #
+    @app.post("/api/v1/ai/diagnose")
+    async def diagnose(payload: DiagnoseRequest, request: Request):
+        request_id = current_request_id(request.headers.get("X-Request-Id", ""))
+        stream = bool(payload.stream)
+        AI_DIAGNOSE_REQUESTS_TOTAL.labels(stream="true" if stream else "false").inc()
+
+        # 1) 校验 X-User-Id 为正整数（缺失或非法 → 401 + 40101）
+        user_id = parse_user_id(request.headers.get("X-User-Id"))
+        if user_id is None:
+            raise ApiError(401, CODE_UNAUTHORIZED, "缺少或非法的用户身份（X-User-Id）")
+        user_role = (request.headers.get("X-User-Role") or "user").strip().lower()
+
+        # 2) 在检查缓存与创建 StreamingResponse 之前，先拉提交上下文
+        detail = await runtime.service.fetch_detail(payload.submission_id, request_id)
+
+        # 3) 归属权校验：非本人且非管理员 → 403 + 40301
+        if user_role != "admin" and not _same_id(detail.get("user_id"), user_id):
+            raise ApiError(403, CODE_FORBIDDEN, "无权查看或诊断他人的提交")
+
+        user_question = payload.user_question or ""
+        terminal = is_terminal_status(detail)
+        cache_key = compute_cache_key(detail, user_question)
+
+        # 4) 仅终态提交读缓存
+        cached = await runtime.service.cache_get(cache_key) if terminal else None
+        if cached:
+            AI_CACHE_HITS_TOTAL.labels(stream="true" if stream else "false").inc()
+            if stream:
+                # 命中缓存：无需再调 LLM，直接在流内输出 token + done
+                return StreamingResponse(
+                    _sse_from_cache(cached),
+                    media_type=SSE_CONTENT_TYPE,
+                    headers=SSE_HEADERS,
+                )
+            return JSONResponse(
+                content=envelope(
+                    code=CODE_OK,
+                    message="ok",
+                    data=_cache_data_for_response(cached, cached_hit=True),
+                    request_id=request_id,
+                )
+            )
+        if terminal:
+            AI_CACHE_MISSES_TOTAL.inc()
+
+        # 5) 组装 Agent
+        executor = runtime.service.make_executor(detail, request_id)
+        agent = runtime.service.make_agent(detail, user_question, executor)
+
+        # 6) 流式：返回 StreamingResponse 之后才真正发起 LLM / dry-run 调用
+        if stream:
+            return StreamingResponse(
+                _sse_from_agent(agent, runtime, cache_key, terminal),
+                media_type=SSE_CONTENT_TYPE,
+                headers=SSE_HEADERS,
+            )
+
+        # 7) 非流式：消费完整事件流后返回 JSON 信封
+        result, error_data = await _drain_agent(agent)
+        degraded = bool(result.degraded or error_data)
+        if not degraded and terminal and result.analysis:
+            await runtime.service.cache_put(
+                cache_key, result.cache_payload(), AI_CACHE_TTL_SECONDS
+            )
+
+        data = {
+            "analysis": result.analysis,
+            "suggested_code": result.suggested_code,
+            "tool_trace": result.tool_trace,
+            "cached": False,
+            "mock": bool(result.mock),
+            "degraded": degraded,
+        }
+        if degraded:
+            # 契约：降级仍返回 HTTP 200，业务码 50302（避免触发网关熔断）
+            return JSONResponse(
+                content=envelope(
+                    code=CODE_LLM_DEGRADED,
+                    message="llm degraded",
+                    data=data,
+                    request_id=request_id,
+                )
+            )
+        return JSONResponse(
+            content=envelope(code=CODE_OK, message="ok", data=data, request_id=request_id)
+        )
+
+    return app
+
+
+app = create_app()
+
+__all__ = ["app", "create_app", "SERVICE_NAME", "json_error"]

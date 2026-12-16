@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# 自动化测试依赖
+pytest>=8.0
