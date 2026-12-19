@@ -159,13 +159,68 @@ stateDiagram-v2
 
 ### 2.3 `ai-agent`（Python 3.11 / FastAPI）
 
-1. **内部模块分层**：
-   - `app/api`：全局异常处理器（将 `RequestValidationError` 转 HTTP `400` `40001`）、`POST /api/v1/ai/diagnose` 前置鉴权守卫。
-   - `app/services/tools.py`：封装 `get_submission_context`（强制校验 `args["submission_id"] == req_submission_id` 直接返回前置校验过的内存中上下文，彻底杜绝 Prompt 注入 IDOR）与 `run_dry_judge`（调用 `judge-worker` `dry-run`）。
-   - `app/services/orchestrator.py`：双模编排（`LLM_MOCK_MODE` 确定性闭环 / `AsyncOpenAI` 多轮 Tool Calling `max_rounds=4` + 超时规则降级 `50302`）与 SSE 事件格式化器。
-   - `app/infra`：Redis 终态缓存、Nacos HTTP v1 注册与 5s 后台心跳保活线程。
+#### 2.3.1 模块定位与职责
 
-2. **AI Debug Agent 编排流程**：
+`ai-agent` 是系统中的跨微服务编排者。它不保存业务数据、不直连数据库、不消费消息队列，只依赖 Redis（可降级）、Nacos（服务发现）、`problem-submission`（提交上下文）与 `judge-worker`（沙箱试运行）。主要职责如下：
+
+1. 接收 `POST /api/v1/ai/diagnose`，完成身份与提交归属校验；
+2. 以 Function Calling 方式驱动大模型调用 `get_submission_context`、`run_dry_judge` 两个工具；
+3. 用 SSE 把工具调用过程与诊断结论流式推送给前端；
+4. 提供 `LLM_MOCK_MODE=true` 的确定性离线闭环、Redis 结果缓存与 `50302` 规则降级；
+5. 提供 `/health`、`/metrics` 与 Nacos 注册、心跳和注销能力。
+
+#### 2.3.2 内部分层
+
+| 层 | 模块 | 说明 |
+| :--- | :--- | :--- |
+| 接口层 | `main.py` | 路由、依赖组装、生命周期管理、SSE 响应构造 |
+| 编排层 | `service.py`、`agent.py` | 缓存 Key、错误映射、Mock/真实 LLM 两条执行路径 |
+| 能力层 | `tools.py`、`clients.py`、`llm.py` | 工具执行器、下游 HTTP 客户端、LLM 流式客户端 |
+| 适配层 | `nacos.py`、`resolver.py`、`cache.py` | 服务注册/发现、Redis 缓存 |
+| 横切层 | `envelope.py`、`errors.py`、`observability.py`、`sse.py` | 响应信封、全局异常处理、指标与日志、事件编码 |
+
+依赖全部在 `create_app()` 中注入（`problem_transport` / `judge_transport` / `cache` / `llm_backend`），因此单测可以在不访问真实网络的情况下替换下游服务与模型。
+
+#### 2.3.3 关键数据结构
+
+```python
+@dataclass(frozen=True)
+class Settings:                    # 全部来自环境变量
+    service_port: int              # 固定读取 SERVICE_PORT
+    discovery_mode: str            # nacos | static
+    llm_mock_mode: bool
+    llm_timeout_seconds: float      # 默认 25
+    max_tool_rounds: int            # 默认 4
+    ...
+
+class DiagnoseRequest(BaseModel):
+    submission_id: int = Field(..., gt=0)
+    user_question: Optional[str] = None  # 缺省/null 归一化为 ""
+    stream: bool = True
+
+@dataclass
+class AgentResult:
+    analysis: str
+    suggested_code: str
+    tool_trace: list[dict]
+    mock: bool
+    degraded: bool
+```
+
+#### 2.3.4 核心接口与编排流程
+
+`POST /api/v1/ai/diagnose` 严格保持冻结的执行顺序：
+
+| 序号 | 步骤 | 失败时 |
+| :--- | :--- | :--- |
+| 1 | FastAPI 请求体校验（`DiagnoseRequest`） | 全局异常处理器返回 HTTP 400 + `40001`，不使用默认 422 |
+| 2 | 校验请求头 `X-User-Id` 为正整数 | HTTP 401 + `40101` |
+| 3 | **在查缓存与创建流之前**调用内部详情接口拉取上下文 | 不存在：404 + `40401`；下游异常：500 + `50001` |
+| 4 | 校验 `detail.user_id == user_id || X-User-Role == "admin"` | HTTP 403 + `40301` |
+| 5 | 仅终态（`AC/WA/TLE/RE/CE/SE`）读取 `oj:ai:cache:{sha256}` | 命中后跳过 LLM 与沙箱 |
+| 6 | `stream=true` 立即返回 `StreamingResponse`；否则消费完整事件流后返回 JSON | LLM 失败按 2.3.7 降级 |
+
+第 3、4 步必须发生在开流之前：SSE 一旦发送响应头，HTTP 状态码已经确定，无法再用标准 403/404 信封拒绝越权请求。
 
 ```mermaid
 flowchart TD
@@ -184,6 +239,87 @@ flowchart TD
     LLMLoop -- "成功" --> SaveCache["若终态则写入 oj:ai:cache:{sha256} + done"]
     MockLoop --> SaveCache
 ```
+
+#### 2.3.5 Function Calling 工具契约
+
+| 工具 | 入参 | 下游 | 返回要点 |
+| :--- | :--- | :--- | :--- |
+| `get_submission_context` | `submission_id: int` | 复用前置 `GET /internal/v1/submissions/{id}/detail` 的结果 | 题目描述、输入输出格式、样例、限制、代码、状态、报错与失败用例 |
+| `run_dry_judge` | `language`、`code`、`stdin`、`expected_output?`、`time_limit_ms?`、`memory_limit_mb?` | `POST /internal/v1/judge/dry-run` | 真实 `status`、`stdout`、`stderr`、`time_ms`、`memory_kb` |
+
+- `get_submission_context` 强制检查 `int(args["submission_id"]) == req.submission_id`；不匹配时拒绝调用，防止 Prompt 注入诱导读取其他提交。校验通过后直接返回前置阶段已取得的上下文，不重复访问下游。
+- `run_dry_judge` 在 `expected_output` 为空或缺省时不发送该字段；时间和内存限制缺省时沿用题目配置并钳制到合法范围。
+- 工具执行失败会以 `{"error": ...}` 回填给模型，并通过 `tool_result` 说明原因，不会让整个 SSE 流直接崩溃。
+
+#### 2.3.6 SSE 事件设计
+
+响应头固定包含 `Content-Type: text/event-stream`、`Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。
+
+| 事件 | `data` 结构 | 说明 |
+| :--- | :--- | :--- |
+| `tool_call` | `{"tool": "...", "args": {...}}` | 工具调用参数；超长代码仅展示截断内容 |
+| `tool_result` | `{"tool": "...", "summary": "..."}` | 工具执行摘要，包含判题状态与耗时 |
+| `token` | `{"content": "..."}` | 模型或 Mock 诊断文本分片 |
+| `done` | `{"cached": false, "mock": false}` | 正常结束；命中缓存时 `cached=true` |
+| `error` | `{"code": 50302, "message": "...", "degraded": true}` | LLM 降级结束事件 |
+
+#### 2.3.7 降级设计（50302）
+
+| 场景 | 触发条件 | 行为 |
+| :--- | :--- | :--- |
+| 流式降级 | LLM 超时、限流、鉴权失败或连接失败 | 先输出至少一条基于 `failed_case` / `error_output` 的规则化 `token`，再发送 `error` 并关闭流 |
+| 非流式降级 | 同上 | HTTP 200 + `code: 50302` + `degraded: true` |
+| 降级不缓存 | 任意降级结果 | 不写 Redis，避免残缺结论被缓存 3600 秒 |
+| 提交服务不可用 | 前置上下文读取失败 | 在开流前返回 HTTP 500 + `50001` |
+
+当 `LLM_MOCK_MODE=false` 但未配置 `LLM_API_KEY` 时，使用 `UnavailableBackend` 直接进入同一降级路径，不发送外网请求。
+
+#### 2.3.8 缓存设计
+
+- Key：`oj:ai:cache:{sha256(f"{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}")}`；
+- Value：`{"analysis", "suggested_code", "tool_trace", "mock"}`，供流式与非流式响应共用；
+- TTL：`3600s`，只对终态提交读写，任何降级结果均不写入；
+- 命中时：流式只输出 `token` + `done{cached:true}`，非流式返回 `cached:true`，不再调用 LLM 或沙箱；
+- Redis 故障时 fail-open，按未命中继续诊断。
+
+#### 2.3.9 服务治理与可观测性
+
+- **双模发现**：`DISCOVERY_MODE=nacos|static`。Nacos 模式通过 HTTP v1 注册，空 namespace 不发送 `namespaceId`；每 5 秒心跳，`code==20404` 或非 200 时立即重新注册；发现下游时过滤 `healthy && enabled`，并对多个 `judge-worker` 实例轮询。
+- **内部鉴权与链路追踪**：下游请求统一携带 `X-Internal-Token`，透传 `X-Request-Id`，响应也回写该 ID。
+- **健康检查**：`/health` 返回扁平 JSON；Redis 不可达时仍返回 HTTP 200 + `degraded`。
+- **指标**：除基础 HTTP 指标外，暴露 `ai_diagnose_requests_total`、`ai_cache_hits_total`、`ai_llm_request_duration_seconds`、`ai_llm_degraded_total` 与 `ai_tool_calls_total`。
+
+#### 2.3.10 测试设计
+
+当前 49 个 `pytest` 用例覆盖：
+
+| 测试文件 | 覆盖点 |
+| :--- | :--- |
+| `test_diagnose_mock.py` | Mock 模式两次工具调用、完整 SSE、样例回退与 `expected_output` 省略 |
+| `test_diagnose_validation.py` | 400/401/403/404/500 错误映射、越权不开流且不调沙箱、管理员例外 |
+| `test_cache.py` | 冻结 Key 公式、终态读写、非终态跳过、命中后跳过 LLM |
+| `test_llm_agent.py` | 多轮 Tool Calling、初始 Prompt 不含代码、最大轮次、流式/非流式降级 |
+| `test_tools.py` | IDOR 锁、语言/代码校验、题目限制沿用、可选期望输出 |
+| `test_health_metrics.py` | `/health` 降级语义、必需指标与路由模板标签 |
+| `test_nacos_discovery.py` | 注册/心跳字段、`public` 规范化、重注册、健康过滤与轮询 |
+
+#### 2.3.11 配置项
+
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `SERVICE_PORT` | `8082` | 进程监听端口 |
+| `DISCOVERY_MODE` | 代码默认 `static` | `nacos` / `static`；Compose 模板使用 `nacos` |
+| `PROBLEM_SERVICE_URL` / `JUDGE_SERVICE_URL` | 见 `.env.example` | static 模式下游地址 |
+| `INTERNAL_API_TOKEN` | — | 内部接口令牌 |
+| `REDIS_HOST/PORT/PASSWORD/DB` | — | 诊断缓存连接参数 |
+| `LLM_BASE_URL/API_KEY/MODEL/TIMEOUT_SECONDS/MOCK_MODE` | 见 `.env.example` | OpenAI 兼容模型配置 |
+| `AI_MAX_TOOL_ROUNDS`（可选） | `4` | 工具调用最大轮次 |
+
+#### 2.3.12 扩展点
+
+- 新增工具：在 `tools.py` 的 `TOOL_SCHEMAS` 增加定义，并在 `ToolExecutor.execute` 添加执行分支；编排层和 SSE 协议无需改变。
+- 更换模型供应商：只需修改 `LLM_BASE_URL` 与 `LLM_MODEL`（供应商需兼容 OpenAI Tool Calling）。
+- 流式返回结构化修复代码：当前 `suggested_code` 只出现在非流式响应；若要加入 `done` 事件，必须先由团队修改冻结契约。
 
 ### 2.4 `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer）
 

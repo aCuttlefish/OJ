@@ -16,7 +16,10 @@
 ├── 可用性与容错 (Availability)
 │   └── 局部故障隔离: AI Agent 或外部 LLM 挂掉不影响主判题链路 [H, H] -> 熔断器 + 独立超时
 ├── 安全性与资源隔离 (Security & Isolation)
-│   └── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> prlimit + 容器限额 + 最小环境变量白名单
+│   ├── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> prlimit + 容器限额 + 最小环境变量白名单
+│   └── AI 诊断越权防护: Prompt 注入不能读取其他用户提交 [H, M] -> 开流前归属校验 + 工具参数锁
+├── 可测试性 (Testability)
+│   └── 离线 Agent 闭环: 无外网/API Key 时仍可验证工具协作 [H, M] -> Mock Agent + 可注入下游传输层
 └── 可修改性 (Modifiability)
     └── 异构扩展: 独立替换 AI 模型或新增判题语言不影响其他服务 [M, M] -> REST 契约 + 异构微服务
 ```
@@ -33,10 +36,16 @@
 | **S3** | **可用性（容错）** | 手动 `docker stop oj-ai-agent` 模拟 AI 服务宕机 | 用户持续访问看题、提交与诊断功能 | `gateway-auth`（`gobreaker`） | 网关触发熔断并返回友好降级提示（`50301`），**看题与代码提交判题功能 100% 正常** | 故障隔离 + 熔断降级机制 |
 | **S4** | **安全性（隔离）** | 用户恶意提交 `while True: pass`、分配大数组或 `print(os.environ)` 探密代码 | 判题沙箱运行中 | `judge-worker` | 沙箱在 `time_limit_ms` 附近强杀子进程并上报 `TLE`/`RE`，**无法获取全栈密钥，同容器后续正常提交与主站 API 无卡顿** | 容器资源限额 + `prlimit` + 最小环境变量白名单 + 文件重定向 |
 | **S5** | **可修改性/缓存性能** | 重复请求同一道题与相同错误代码的 AI 诊断 | 高频访问场景 | `problem-submission` & `ai-agent` | Redis 缓存命中后，题目详情延迟显著下降，AI 诊断响应由数秒降至几十毫秒，LLM Token 消耗归零 | 旁路缓存（Cache-Aside） |
+| **S6** | **可用性（LLM 降级）** | 云端 LLM 超时、限流、鉴权失败或断网 | 主干服务正常、用户正在请求 AI 诊断 | `ai-agent` | 在 `LLM_TIMEOUT_SECONDS` 内结束等待；流式先输出规则摘要再发 `error{50302}`，非流式返回 HTTP 200 + `code:50302`；看题、提交和判题不可用率为 0% | 独立超时 + 规则降级 + 降级结果不缓存 |
+| **S7** | **安全性（访问控制）** | 用户 A 请求用户 B 的 `submission_id`，或在提问中诱导模型查询其他提交 | AI 诊断请求到达、尚未开启 SSE | `ai-agent` | 越权请求在开流前返回 403 + `40301`；模型篡改工具参数时执行器拒绝调用，其他提交内容不进入模型上下文 | 前置归属校验 + `submission_id` 工具级一致性锁 |
+| **S8** | **可测试性/可演示性** | 无外网、无 API Key、无真实 Redis | 本地单测或 VMware 离线验收 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具闭环；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 49 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
+| **S9** | **可修改性** | 更换 OpenAI 兼容模型供应商或增加新工具 | 服务配置/代码演进 | `ai-agent` | 换供应商只改 `LLM_BASE_URL`、`LLM_MODEL`；新增工具主要局限于 schema 与执行分支，SSE 事件协议不变 | OpenAI 兼容适配器 + 统一 ToolExecutor |
 
 ---
 
 ## 3. 敏感点与权衡点分析（ATAM 核心步骤）
+
+### 3.1 全局权衡点与敏感点
 
 1. **权衡点 T1（一致性 vs. 吞吐量与响应速度）**：
    - **选择**：代码提交采用 RabbitMQ 异步判题（最终一致性），且题目详情与提交终态接入 Redis 缓存。
@@ -50,6 +59,57 @@
    - 若 RabbitMQ 消费者一次预取太多任务（如 `prefetch=100`），会导致单个扩容的新副本抢不到任务；必须锁死 `prefetch=1` 并配合 `Semaphore(JUDGE_CONCURRENCY=1)`，才能既保证多副本负载均衡又防止单容器并发 `g++` 编译 OOM。
 4. **敏感点 SP2（OpenGauss 连接池与内存参数配置）**：
    - OpenGauss 5.0 默认 `max_process_memory` 按裸机（10~12GB）分配，在 8GB VMware 虚拟机与 4C8G 云主机中需显式调低 `shared_buffers = 256MB`、`max_process_memory = 3GB` 并合理限制 Go 服务数据库连接池上限，防止高并发无缓存查询时触发 OOM。
+
+### 3.2 AI Debug Agent 架构战术映射
+
+| 战术类别 | 具体战术 | 实现落点 |
+| :--- | :--- | :--- |
+| 故障隔离 | AI 能力独立为微服务；problem 5s、dry-run 20s、LLM 25s 分别设置超时 | `clients.py`、`llm.py` |
+| 故障检测与降级 | SDK 异常统一包装、规则化 `50302` 输出、降级计数 | `llm.py`、`agent.py`、`ai_llm_degraded_total` |
+| 熔断协同 | LLM 降级使用 HTTP 200 + 业务码 50302，避免把外部模型故障计入网关 5xx 熔断 | `main.py` 非流式响应与 SSE `error` 事件 |
+| 依赖切除 | Redis 异常按未命中处理，健康状态只标记 degraded | `cache.py`、`GET /health` |
+| 限制资源消耗 | 工具调用轮次上限固定为 4 | `LLMAgent` |
+| 输入校验与最小权限 | 开流前归属校验；工具内再次锁定 `submission_id` | `main.diagnose()`、`ToolExecutor` |
+| 提升性能 | 内容寻址结果缓存；复用前置已取的上下文 | `oj:ai:cache:{sha256}`、`get_submission_context` |
+| 可修改性与可测试性 | 依赖注入、OpenAI 兼容后端、MockTransport / MemoryCache / 假 LLM | `create_app()`、`tests/` |
+| 可观测性 | 统一 `request_id`、纯 ASGI 访问指标、工具与降级指标 | `observability.py` |
+| 服务治理 | Nacos 心跳、`20404` 立即重注册、注册失败指数退避 | `nacos.py` |
+
+### 3.3 AI Debug Agent 敏感点与权衡点
+
+**敏感点：**
+
+1. **SP3（前置校验顺序）**：上下文读取和归属校验必须发生在缓存查询与开流之前；顺序一旦改变，403/404 将无法以正确 HTTP 状态返回，并可能形成越权数据旁路。
+2. **SP4（SSE 透传链路）**：本服务的 `X-Accel-Buffering: no` 与网关的 `FlushInterval: -1` 缺一不可，否则实时 token 会被缓冲成一次性响应。
+3. **SP5（`LLM_TIMEOUT_SECONDS`）**：阈值过大会拉长失败等待并影响演示，过小会把正常长回答误判为超时；当前默认 25 秒需结合所选模型实测。
+4. **SP6（缓存 Key 组成）**：`problem_id`、`language`、`status`、规范化后的 `code`、`user_question` 任一遗漏，都可能让过期或无关诊断被错误复用。
+
+**权衡点：**
+
+| 编号 | 选择 | 收益 | 代价 |
+| :--- | :--- | :--- | :--- |
+| T3 流式响应 vs. 前置校验 | 先校验、后开流、再调模型 | 401/403/404 能以标准 HTTP 信封返回，越权不可绕过 | 缓存查询和首字节发送必须等待一次提交详情读取 |
+| T4 降级使用 HTTP 200 + 50302 | 不用 5xx 表示外部模型故障 | 避免触发网关熔断，AI 故障不向主干外溢 | 与“失败即 5xx”的直觉不同，前端必须识别业务码/SSE 事件 |
+| T5 Mock 模式仍调用真实沙箱 | 离线模式保留 `run_dry_judge` | 无 Key 时也能演示真实跨服务闭环 | Mock 诊断仍依赖 `judge-worker` 可用并受排队时间影响 |
+| T6 纯 ASGI 观测中间件 | 不使用 `BaseHTTPMiddleware` | 避免 SSE 被包装层缓冲，指标覆盖所有响应 | 需要自行处理响应头与 request ID，代码量增加 |
+| T7 流式仅发送 token | 不在 `done` 中增加 `suggested_code` | 保持冻结契约稳定 | 前端无法从流式响应直接取得结构化修复代码，若扩展需团队改契约 |
+
+### 3.4 AI Debug Agent 风险与非风险
+
+**风险（Risk）：**
+
+| 编号 | 风险 | 缓解措施 |
+| :--- | :--- | :--- |
+| R-A1 | 云端模型断网、无 Key、限流导致核心亮点无法演示 | 默认准备 `LLM_MOCK_MODE=true` 演示路径；真实模式失败时执行 `50302` 规则降级 |
+| R-A2 | 单副本 `judge-worker` 且并发度为 1 时，AI `dry-run` 排队超过客户端 20s | 联调时观察 RabbitMQ/工具指标；演示环境固定使用 2 副本降低排队风险 |
+| R-A3 | 流式 `done` 不含 `suggested_code`，限制“一键填入修复代码”体验 | 当前保持冻结协议；如需扩展，由组长修改契约后全员同步 |
+| R-A4 | Nacos 2.x HTTP v1 在不同小版本返回字段不同 | HTTP 200 且无失败码时接受心跳；`20404` 或非 200 立即重注册 |
+
+**非风险（Non-risk）：**
+
+- `ai-agent` 不直连 OpenGauss、不消费 RabbitMQ，数据库表结构和消息队列消费实现不会直接耦合进本服务；
+- Redis 故障按 fail-open 处理，接口仍可完成诊断，只损失缓存收益；
+- Prompt 注入导致的跨提交读取由服务端两层 IDOR 校验阻断，不依赖模型自律。
 
 ---
 
