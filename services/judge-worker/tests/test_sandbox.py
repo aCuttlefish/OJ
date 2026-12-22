@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 from conftest import make_settings
@@ -17,7 +18,7 @@ from app.config import (
     STATUS_TLE,
     STATUS_WA,
 )
-from app.sandbox.runner import Sandbox
+from app.sandbox.runner import DryRunResult, JudgeResult, Sandbox
 
 PY_ADD = "a, b = map(int, input().split())\nprint(a + b)\n"
 CASES_ADD = [
@@ -226,6 +227,76 @@ def test_dry_run_re_and_tle_return_error_in_stderr():
     assert tle_result.status == STATUS_TLE
     assert tle_result.stderr != ""
     assert tle_result.time_ms >= 1000
+
+
+class _SlowSandbox(Sandbox):
+    """不真正起子进程的 Sandbox 替身：只统计并发执行的沙箱调用数量。"""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.active = 0
+        self.max_active = 0
+        self.lock = threading.Lock()
+
+    def _enter(self):
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+
+    def _leave(self):
+        with self.lock:
+            self.active -= 1
+
+    def _evaluate_impl(self, *args, **kwargs):
+        self._enter()
+        try:
+            time.sleep(0.08)
+            return JudgeResult(STATUS_AC, 1, 1, 1, 1, "", None)
+        finally:
+            self._leave()
+
+    def _run_single_impl(self, *args, **kwargs):
+        self._enter()
+        try:
+            time.sleep(0.08)
+            return DryRunResult(STATUS_AC)
+        finally:
+            self._leave()
+
+
+def test_concurrency_semaphore_serializes_mq_judge_and_dry_run():
+    sandbox = _SlowSandbox(make_settings(judge_concurrency=1))
+    results = []
+
+    def run_evaluate():
+        results.append(sandbox.evaluate("python", "print(1)\n", [{"input": "", "output": "1\n"}]))
+
+    def run_dry_run():
+        results.append(sandbox.run_single("python", "print(2)\n"))
+
+    threads = [threading.Thread(target=run_evaluate), threading.Thread(target=run_dry_run)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert len(results) == 2
+    assert sandbox.max_active == 1, "JUDGE_CONCURRENCY=1 时 MQ 判题与 dry-run 不得同时进入沙箱"
+
+
+def test_concurrency_semaphore_allows_configured_parallelism():
+    sandbox = _SlowSandbox(make_settings(judge_concurrency=2))
+    barrier = threading.Barrier(2)
+
+    def work():
+        barrier.wait(timeout=3)
+        sandbox.run_single("python", "print(1)\n")
+
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert sandbox.max_active == 2
 
 
 def test_workdir_cleaned_up_after_each_run():

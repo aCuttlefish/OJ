@@ -101,7 +101,7 @@ POST /internal/v1/judge/dry-run（ai-agent 调用）
 | `app/errors.py` / `envelope.py` | 统一信封与全局异常处理（校验失败 400 + 40001，内部鉴权失败 403 + 40301） |
 | `app/schemas.py` | dry-run 请求体参数校验（language 枚举、限额范围、stdin 默认空串） |
 
-## 4. 测试覆盖一览（`pytest -v` 共 87 个用例）
+## 4. 测试覆盖一览（`pytest -v` 共 90 个用例）
 
 - **沙箱真实执行（`test_sandbox.py`）**：Python / C++ 的 AC、WA（首个失败用例即停、`case_index` 1-based）、TLE（`time_limit_ms=1000` 死循环精准判 TLE 而非 RE）、RE（除零 / 空指针段错误 / Python MemoryError）、CE（C++ 编译错误 / Python 语法错误）、编译报错 1KB 截断、失败字段 500 字符截断、stdout 64KB 截断、干净环境变量白名单不泄露容器密钥、临时目录清理。
 - **接口契约（`test_api.py`）**：dry-run 必须校验 `X-Internal-Token`（缺失/错误 403 + 40301）；AC/WA/TLE/RE/CE 均返回 HTTP 200 + `code: 0`；`expected_output` 缺省 / `null` / `""` 均跳过比对；非法参数（缺字段、空/超长 code、非法语言、越界限额、类型错误）返回 HTTP 400 + `code: 40001`；`/health` 扁平 JSON 且 RabbitMQ 断开返回 503 `down`；`/metrics` 暴露三类必需指标且 path 使用路由模板。

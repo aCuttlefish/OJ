@@ -51,6 +51,15 @@ def test_dry_run_requires_valid_internal_token():
         assert body["data"] == {}
 
 
+def test_dry_run_checks_token_before_body_validation():
+    """内部令牌校验先于请求体校验：未带令牌即使请求体非法也返回 403 + 40301。"""
+    app, _ = make_client()
+    with app_client(app) as client:
+        response = client.post(DRY_RUN_URL, json={"language": "java"})
+    assert response.status_code == 403
+    assert response.json()["code"] == 40301
+
+
 def test_dry_run_rejects_when_server_token_not_configured():
     app, _ = make_client(make_settings(internal_api_token=""))
     with app_client(app) as client:

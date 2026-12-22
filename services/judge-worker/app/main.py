@@ -13,11 +13,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-import threading
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from .clients import ProblemClient, ProblemResolver
@@ -62,7 +61,6 @@ class Runtime:
         self.processor = processor
         self.consumer = consumer
         self.nacos_registry = nacos_registry
-        self._semaphore = threading.Semaphore(max(1, settings.judge_concurrency))
 
     def start(self) -> None:
         if self.nacos_registry is not None:
@@ -88,19 +86,15 @@ class Runtime:
         time_limit_ms: Optional[int] = None,
         memory_limit_mb: Optional[int] = None,
     ) -> DryRunResult:
-        """受 JUDGE_CONCURRENCY 信号量保护的沙箱试运行（在线程池中执行）。"""
-        self._semaphore.acquire()
-        try:
-            return self.sandbox.run_single(
-                language=language,
-                code=code,
-                stdin=stdin,
-                expected_output=expected_output,
-                time_limit_ms=time_limit_ms,
-                memory_limit_mb=memory_limit_mb,
-            )
-        finally:
-            self._semaphore.release()
+        """沙箱试运行（在线程池中执行；Sandbox 内部信号量保证与 MQ 判题共享 JUDGE_CONCURRENCY 上限）。"""
+        return self.sandbox.run_single(
+            language=language,
+            code=code,
+            stdin=stdin,
+            expected_output=expected_output,
+            time_limit_ms=time_limit_ms,
+            memory_limit_mb=memory_limit_mb,
+        )
 
 
 def build_runtime(
@@ -201,9 +195,11 @@ def create_app(
         return Response(content=payload, headers={"Content-Type": content_type})
 
     # --------------------------- 内部试运行接口 --------------------------- #
-    @app.post("/internal/v1/judge/dry-run")
-    async def dry_run(payload: DryRunRequest, request: Request):
+    def require_internal_token(request: Request) -> None:
         _check_internal_token(request, settings)
+
+    @app.post("/internal/v1/judge/dry-run", dependencies=[Depends(require_internal_token)])
+    async def dry_run(payload: DryRunRequest, request: Request):
         request_id = current_request_id(request.headers.get("X-Request-Id", ""))
 
         code = payload.code

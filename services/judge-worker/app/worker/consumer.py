@@ -101,6 +101,8 @@ class RabbitMQConsumer:
             connection = None
             try:
                 connection = self._connection_factory()
+                if self._stop_event.is_set():
+                    break
                 channel = connection.channel()
                 with self._state_lock:
                     self._connection = connection
@@ -112,6 +114,8 @@ class RabbitMQConsumer:
                     on_message_callback=self._on_message,
                     auto_ack=False,
                 )
+                if self._stop_event.is_set():
+                    break
                 self._connected.set()
                 logger.info(
                     "RabbitMQ consumer 已启动 queue=%s exchange=%s routing_key=%s prefetch=1 manual_ack=True",

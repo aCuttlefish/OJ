@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
@@ -126,6 +127,8 @@ class Sandbox:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # MQ 判题线程与 dry-run 线程池共享同一信号量：单容器内同时只允许 JUDGE_CONCURRENCY 个编译/运行
+        self._semaphore = threading.Semaphore(max(1, settings.judge_concurrency))
 
     # ------------------------------------------------------------------ #
     # 对外入口
@@ -139,7 +142,11 @@ class Sandbox:
         memory_limit_mb: Optional[int] = None,
     ) -> JudgeResult:
         """对一组隐藏测试用例完整判题，返回终态 JudgeResult。"""
-        result = self._evaluate_impl(language, code, test_cases, time_limit_ms, memory_limit_mb)
+        self._semaphore.acquire()
+        try:
+            result = self._evaluate_impl(language, code, test_cases, time_limit_ms, memory_limit_mb)
+        finally:
+            self._semaphore.release()
         JUDGE_TASKS_TOTAL.labels(status=result.status).inc()
         return result
 
@@ -153,9 +160,13 @@ class Sandbox:
         memory_limit_mb: Optional[int] = None,
     ) -> DryRunResult:
         """dry-run 单次试运行：``expected_output`` 缺省 / None / "" 时跳过输出比对。"""
-        result = self._run_single_impl(
-            language, code, stdin, expected_output, time_limit_ms, memory_limit_mb
-        )
+        self._semaphore.acquire()
+        try:
+            result = self._run_single_impl(
+                language, code, stdin, expected_output, time_limit_ms, memory_limit_mb
+            )
+        finally:
+            self._semaphore.release()
         JUDGE_TASKS_TOTAL.labels(status=result.status).inc()
         return result
 
