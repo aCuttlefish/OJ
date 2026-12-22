@@ -125,22 +125,28 @@
 
 | 实验组 | 平均延迟 (ms) | P95 延迟 (ms) | P99 延迟 (ms) | QPS (req/s) | 错误率 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 无缓存（`CACHE_ENABLED=false`，直连 OpenGauss） | *待测* | *待测* | *待测* | *待测* | *待测* |
-| 开启 Redis 缓存（`CACHE_ENABLED=true`，`oj:problem:1`） | *待测* | *待测* | *待测* | *待测* | *待测* |
+| 无缓存（`CACHE_ENABLED=false`，直连 OpenGauss） | 52.7 | 91 | 110 | 717.4 | 0%（21320 请求 0 失败） |
+| 开启 Redis 缓存（`CACHE_ENABLED=true`，`oj:problem:1`） | 49.6 | 64 | 80 | 713.2 | 0%（21214 请求 0 失败） |
+
+> **实测记录（2026-12-22，华为云双机，Locust 2.48.0）**：ECS-1（4C8G）运行 gateway-auth / problem-submission / ai-agent / 中间件，ECS-2（2C4G）运行 judge-worker×2 + judge-lb；Locust 从测试机 124.70.70.203 以 50 并发、spawn-rate 50/s、持续 30s 压测 `http://1.92.152.177:8080/api/v1/problems/1`（经网关）。切换 `CACHE_ENABLED` 后重建 problem-submission 并预热 1 次请求，确认 Redis 出现 `oj:problem:1` 缓存键。两轮 QPS 接近（该并发下吞吐主要受 50 虚拟用户与网关/公网链路往返延迟主导）；缓存命中后 P95 91→64ms（-29.7%）、P99 110→80ms（-27.3%），平均延迟 52.7→49.6ms。原始统计见 `小组作业/results/` 对应 CSV。
 
 ### 实验二：异步提交削峰 + 判题副本横向扩容吞吐测试（对应场景 S1/S2）
 测试方法：向第 5 题（或带 `time.sleep(0.3)` / 计算耗时约 300ms 的测试程序）连续提交 **60 份任务**，记录接口响应耗时与全部判完总耗时。
 
 | `judge-worker` 副本数 | 提交接口 P99 (ms) | 60 份任务全部判完总耗时 (s) | 判题吞吐量 (jobs/min) | 相对 1 副本加速比 |
 | :--- | :--- | :--- | :--- | :--- |
-| `1` 个副本 | *待测* | *待测* | *待测* | `1.00x` |
-| `2` 个副本（`--scale judge-worker=2`） | *待测* | *待测* | *待测* | *待算* |
-| `4` 个副本（`--scale judge-worker=4`） | *待测* | *待测* | *待测* | *待算* |
+| `1` 个副本 | 788 | 29.52 | 122.0 | `1.00x` |
+| `2` 个副本（`--scale judge-worker=2`） | 790 | 15.23 | 236.4 | `1.94x` |
+| `4` 个副本（`--scale judge-worker=4`） | 789 | 7.82 | 460.2 | `3.77x` |
+
+> **实测记录（2026-12-22，ECS-2 判题节点 2C4G，`deploy/docker-compose.judge-node.yml --scale judge-worker=N`）**：60 个虚拟用户同时提交第 5 题 Python 代码（`time.sleep(0.3)` 后输出错误答案，每个任务稳定约 0.3s 计算 + `py_compile` 与进程启动开销），经 ECS-2 上的 `judge-lb`（Nginx :8083）轮询到各 `judge-worker` 副本，RabbitMQ `oj.judge.queue` 以 `prefetch=1` 竞争消费。三轮均为 **60/60 正常判完（终态 WA）、0 失败**；提交接口 P99 稳定在 788~790ms（60 并发瞬时突发下异步削峰，提交请求不等待编译/运行），判题吞吐随副本数近线性提升：1→2 副本 1.94×，1→4 副本 3.77×。全量逐份明细与 Locust 统计 CSV 存于 `小组作业/results/exp2_r{1,2,4}_*.csv`。实验前另在 ECS-1 用主 compose 执行 `--scale judge-worker=3` 验证 3 副本正常启动、无端口冲突（RabbitMQ 消费者随扩容由 2 增至 5，随后缩容回 0 恢复为 2）。
 
 ### 实验三：熔断降级与死循环安全隔离故障注入（对应场景 S3/S4）
 
 | 故障注入动作 | 观察现象与系统表现 | 恢复/防护耗时 | 是否影响主干业务 |
 | :--- | :--- | :--- | :--- |
-| 1. `docker stop oj-ai-agent` 后连续请求 `/api/v1/ai/diagnose` | *待记录（连续失败后触发熔断，返回 HTTP 503 + `50301`）* | *待测* | 否（看题、判题正常） |
-| 2. 提交 Python 死循环 `while True: pass` | *待记录（触发 TLE 强杀，容器内存/CPU 回落）* | *待测* | 否 |
-| 3. 提交异常申请大内存 `a = [1] * (10**9)` | *待记录（触发 RE/OOM 限制，进程退出）* | *待测* | 否 |
+| 1. `docker stop oj-ai-agent` 后连续请求 `/api/v1/ai/diagnose` | 第 1~3 次：HTTP **503** + `code: 50301`（`ai-agent unavailable: dial tcp 192.168.0.66:8082 connect: connection refused`，约 1.5ms）；第 4~8 次：HTTP **503** + `50301`，消息变为 `ai-agent circuit breaker is open`（约 1.3ms 快速失败）；期间 `GET /api/v1/problems` 200、提交判题 **AC**（0.42s）。`docker start oj-ai-agent` 后 20s 内诊断恢复 HTTP 200 + `code: 0`。 | 熔断打开：连续 3 次失败后立即（<1s）；故障恢复：重启后约 20s（Nacos 重注册 + 熔断半开探测） | 否（看题、提交、判题链路 100% 正常） |
+| 2. 提交 Python 死循环 `while True: pass`（第 5 题，`time_limit_ms=1000`） | 判 **TLE**：`time_ms=1201`（wall ≈ 1.62s）、`failed_case.case_index=1`、`actual=""`、`error_output="Time limit exceeded: 超过时间限制 1000 ms"`；进程组被 `os.killpg(SIGKILL)` 强杀，无残留；随后正常提交判 AC。 | 约 1.2s（wall-clock 1.0s + 0.2s 缓冲到点强杀） | 否（同容器后续正常提交 AC，0.42s） |
+| 3. 提交异常申请大内存 `a = [1] * (10**9)`（第 1 题） | 判 **RE**：`prlimit --as=256MB` 触发 `MemoryError`（traceback 截断回写 1KB）；`time_ms≈17ms`、`failed_case.case_index=1`；进程退出，内存立即回收。 | <0.5s（进程非零退出即终止） | 否（随后正常提交判 AC） |
+
+> **补充安全验证（2026-12-22 实测）**：① 探密代码 `import os; print('|'.join(sorted(os.environ.keys())))` 的 `failed_case.actual` 仅为 `HOME|LC_CTYPE|PATH|TMPDIR`，未泄露容器内 `INTERNAL_API_TOKEN`、`RABBITMQ_PASSWORD` 等任何密钥（最小环境变量白名单生效）；② 百万字符输出 `print('a' * 2000000)` 触发 `--fsize=1MB` 限制，判 **RE**（`OSError: [Errno 27] File too large`），stdout 回传截断至最前 64KB、失败用例字段截断 500 字符；③ 攻击后紧接提交正常代码判 **AC**（0.42s），判题宿主机全程无卡顿。原始输出见 `小组作业/results/exp3_console.txt`。
