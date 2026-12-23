@@ -7,6 +7,10 @@
 
 ## 1. 数据库详细设计（OpenGauss 5.0）
 
+在 `opengauss/opengauss:5.0.0` 上，默认 A 模式会将空串转成 NULL，且镜像拒绝 `accept_empty_str`。首次启动时由镜像创建业务用户，再由 [bootstrap_opengauss.sh](../deploy/sql/bootstrap_opengauss.sh) 在 `postgres` 库中创建兼容模式为 PG 的业务库。脚本读取共享 SQL，跳过这一条不兼容的会话设置，照原样执行建表、索引和预置数据语句。[zz_grant_permissions.sh](../deploy/sql/zz_grant_permissions.sh) 随后向业务账号授权。已有数据卷不会再次初始化或自动切换兼容模式。
+
+两个 Go 服务采用 `database/sql` 配合 `github.com/lib/pq`，容器使用 `GS_HOST_AUTH_METHOD=md5` 与 `password_encryption_type=1`。业务库名由 `OPENGAUSS_DB` 指定。应用从环境读取连接参数。预置用户的密码占位符由网关启动时替换。
+
 ### 1.1 实体关系图（E-R Diagram）
 
 ```mermaid
@@ -94,7 +98,7 @@ erDiagram
 | `passed_cases` | `INT` | `NOT NULL DEFAULT 0` | 通过测试用例数 |
 | `total_cases` | `INT` | `NOT NULL DEFAULT 0` | 题目总测试用例数 |
 | `error_output` | `TEXT` | `NOT NULL DEFAULT ''` | 编译报错 / 运行异常信息（截断至 1KB） |
-| `failed_case_json` | `TEXT` | `NOT NULL DEFAULT ''` | 首个失败用例 JSON（无失败存 `''`，依赖 `accept_empty_str`） |
+| `failed_case_json` | `TEXT` | `NOT NULL DEFAULT ''` | 首个失败用例 JSON。PG 模式保留空串，读取空串时对外返回 `failed_case: null` |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | 提交时间 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | 状态最近更新时间 |
 
@@ -135,12 +139,12 @@ stateDiagram-v2
 ### 2.2 `problem-submission`（Go 1.22 / Gin）
 
 1. **内部模块分层**：
-   - `handler`：参数校验、提取 `X-User-Id`（正整数检查）、内部路由 `X-Internal-Token` 校验中间件。
-   - `service`：
-     - **旁路缓存（Cache-Aside）**：受 `CACHE_ENABLED` 控制；`POST /api/v1/problems` 新增题目后删除 `oj:problems:list`；仅终态提交写入 `oj:submission:{id}`（写入前从 OpenGauss 回查完整 DTO，保证 `user_id`、`code`、`created_at` 齐全）。
-     - **幂等防重提交**：读取 `Idempotency-Key` -> Redis `SETNX oj:idem:{user_id}:{key} 1 EX 30` -> 冲突返回 `40901`。
-     - **部分更新状态机**：`PUT /internal/v1/submissions/:id/status` 收到 `JUDGING` 时仅 `UPDATE submissions SET status = 'JUDGING', updated_at = NOW() WHERE id = $1`，保留 `total_cases`。
-   - `mq`：RabbitMQ Publisher，启动阶段自动执行 `ExchangeDeclare`、`QueueDeclare`、`QueueBind` 并支持断线重连。
+   - `api` 校验网关注入的用户 ID 和管理员角色。提交详情即使命中缓存也要核验归属。内部路由另验 `X-Internal-Token`。公开题目和内部用例使用独立的查询与返回类型。
+   - `service` 先查 Redis，再按需查库。题目列表、题目详情、终态提交分别缓存 60、300、120 秒。新增题目删除列表缓存，判题完成删除对应提交缓存，下一次查询从数据库读出完整记录。`CACHE_ENABLED=false` 时跳过查询缓存。
+   - 请求带 `Idempotency-Key` 时，独立使用 `SET oj:idem:{user_id}:{key} <随机值> NX EX 30`。冲突返回 `40901`。入库失败时仅释放本请求持有的锁。Redis 中断时普通读请求回源，有幂等键的提交返回 `50001`，避免重复入库。
+   - `repo` 在入库前读取题目限制和用例数。回写时 SQL 仅允许修改 `PENDING` 或 `JUDGING` 记录。`JUDGING` 只写状态与更新时间，终态未提供用例总数或传零时保留原总数。重复回写终态返回 `updated=false`。
+   - `mq` 启动和重连时声明持久化交换机、队列与绑定。每条持久化消息开启 mandatory 和发布确认，收到确认且未被退回才返回 202。失败时只把仍为 `PENDING` 的记录标为 `SE`。数据库与消息队列各自提交，进程在两者之间退出仍可能留下待判记录。
+   - `discovery` 支持 Nacos 临时实例注册、启动重试及退出注销。静态模式跳过注册。`/health` 同时检查数据库、Redis 和消息通道，`/metrics` 按路由模板聚合请求数与耗时。
 
 2. **提交记录状态机**：
 

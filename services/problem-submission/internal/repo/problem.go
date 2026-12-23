@@ -1,0 +1,99 @@
+// Package repo stores problems and submissions in OpenGauss.
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"oj-microservices/problem-submission/internal/model"
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+func New(db *sql.DB) *Store { return &Store{db: db} }
+
+func lookupError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.ErrNotFound
+	}
+	return err
+}
+
+// Only the internal TestCases query reads hidden inputs and expected outputs.
+const summaryColumns = `id, title, difficulty, time_limit_ms, memory_limit_mb`
+
+func (s *Store) ListProblems(ctx context.Context) ([]model.Summary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM problems ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]model.Summary, 0)
+	for rows.Next() {
+		var p model.Summary
+		if err := rows.Scan(&p.ID, &p.Title, &p.Difficulty, &p.TimeLimitMS, &p.MemoryLimitMB); err != nil {
+			return nil, err
+		}
+		items = append(items, p)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) Problem(ctx context.Context, id int64) (model.Problem, error) {
+	var p model.Problem
+	var samples []byte
+	err := s.db.QueryRowContext(ctx, `SELECT `+summaryColumns+`,
+		description, input_desc, output_desc, sample_cases_json FROM problems WHERE id = $1`, id).
+		Scan(&p.ID, &p.Title, &p.Difficulty, &p.TimeLimitMS, &p.MemoryLimitMB,
+			&p.Description, &p.InputDesc, &p.OutputDesc, &samples)
+	if err != nil {
+		return p, lookupError(err)
+	}
+	err = json.Unmarshal(samples, &p.Samples)
+	return p, err
+}
+
+func (s *Store) CreateProblem(ctx context.Context, in model.NewProblem) (int64, error) {
+	if in.Samples == nil {
+		in.Samples = []model.Case{}
+	}
+	samples, err := json.Marshal(in.Samples)
+	if err != nil {
+		return 0, err
+	}
+	tests, err := json.Marshal(in.TestCases)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = s.db.QueryRowContext(ctx, `INSERT INTO problems
+		(title, difficulty, description, input_desc, output_desc, sample_cases_json,
+		 test_cases_json, time_limit_ms, memory_limit_mb)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+		in.Title, in.Difficulty, in.Description, in.InputDesc, in.OutputDesc,
+		string(samples), string(tests), in.TimeLimitMS, in.MemoryLimitMB).Scan(&id)
+	return id, err
+}
+
+func (s *Store) TestCases(ctx context.Context, id int64) (model.TestCases, error) {
+	var tc model.TestCases
+	var tests []byte
+	err := s.db.QueryRowContext(ctx, `SELECT id, time_limit_ms, memory_limit_mb, test_cases_json
+		FROM problems WHERE id = $1`, id).
+		Scan(&tc.ProblemID, &tc.TimeLimitMS, &tc.MemoryLimitMB, &tests)
+	if err != nil {
+		return tc, lookupError(err)
+	}
+	if err := json.Unmarshal(tests, &tc.TestCases); err != nil {
+		return tc, err
+	}
+	if len(tc.TestCases) == 0 {
+		return tc, errors.New("problem has no test cases")
+	}
+	return tc, nil
+}
