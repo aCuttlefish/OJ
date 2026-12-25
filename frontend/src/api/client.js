@@ -89,6 +89,13 @@ export async function fetchProblem(id) {
   return request(`/problems/${id}`)
 }
 
+export async function createProblem(payload) {
+  return request('/problems', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export async function submitCode(problemId, language, code) {
   return request('/submissions', {
     method: 'POST',
@@ -101,9 +108,12 @@ export async function fetchSubmission(id) {
   return request(`/submissions/${id}`)
 }
 
-export async function fetchSubmissions(problemId) {
-  const q = problemId ? `?problem_id=${problemId}&page=1&page_size=10` : '?page=1&page_size=20'
-  return request(`/submissions${q}`)
+export async function fetchSubmissions(problemId, page = 1, pageSize = 20) {
+  const params = new URLSearchParams()
+  if (problemId) params.set('problem_id', String(problemId))
+  params.set('page', String(page))
+  params.set('page_size', String(pageSize))
+  return request(`/submissions?${params.toString()}`)
 }
 
 /**

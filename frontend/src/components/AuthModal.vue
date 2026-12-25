@@ -9,15 +9,6 @@
         <button class="btn" @click="$emit('close')">关闭</button>
       </div>
 
-      <div v-if="mode === 'login'" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
-        <button type="button" class="btn" style="font-size:12px" @click="fillAccount('student1', 'Student@2026')">
-          一键填入 student1
-        </button>
-        <button type="button" class="btn" style="font-size:12px" @click="fillAccount('admin', 'Admin@2026')">
-          一键填入 admin
-        </button>
-      </div>
-
       <form @submit.prevent="submit" style="display:flex;flex-direction:column;gap:10px">
         <label style="font-size:13px">
           用户名
@@ -49,12 +40,6 @@ const password = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
 const infoMsg = ref('')
-
-function fillAccount(u, p) {
-  username.value = u
-  password.value = p
-  errorMsg.value = ''
-}
 
 async function submit() {
   errorMsg.value = ''

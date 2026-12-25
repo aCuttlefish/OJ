@@ -3,13 +3,13 @@
     <aside class="drawer">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px">
         <div>
-          <strong style="font-size:16px">AI Debug Agent 诊断</strong>
-          <div style="font-size:12px;color:var(--muted)">提交 #{{ submissionId }} · Function Calling 闭环验证</div>
+          <strong style="font-size:16px">AI 调试助手</strong>
+          <div style="font-size:12px;color:var(--muted)">提交 #{{ submissionId }} · 智能代码分析</div>
         </div>
         <button class="btn" @click="handleClose">关闭</button>
       </div>
 
-      <div style="display:flex;gap:8px;margin:12px 0">
+      <div style="display:flex;gap:8px;margin:12px 0 8px">
         <input
           v-model="question"
           class="q-input"
@@ -18,6 +18,19 @@
         />
         <button class="btn btn-ai" :disabled="running" @click="runDiagnose">
           {{ running ? '诊断中...' : '开始诊断' }}
+        </button>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+        <button
+          v-for="q in quickQuestions"
+          :key="q"
+          type="button"
+          class="chip-btn"
+          :disabled="running"
+          @click="askQuick(q)"
+        >
+          {{ q }}
         </button>
       </div>
 
@@ -34,7 +47,7 @@
 
         <!-- 工具调用轨迹卡片（缓存命中时可能无此区） -->
         <div v-if="toolSteps.length > 0" style="display:flex;flex-direction:column;gap:8px">
-          <div style="font-size:12px;font-weight:700;color:var(--muted)">Agent 工具调用过程</div>
+          <div style="font-size:12px;font-weight:700;color:var(--muted)">分析过程</div>
           <div v-for="(step, idx) in toolSteps" :key="idx" class="tool-card">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <code>{{ step.tool }}</code>
@@ -51,16 +64,29 @@
           </div>
         </div>
 
-        <!-- 流式文本正文 -->
+        <!-- 流式 Markdown 正文 -->
         <div v-if="tokensText" class="card" style="background:#f8fafc">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-            <span style="font-size:12px;font-weight:700;color:var(--muted)">诊断与修复建议</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:6px">
+              <span style="font-size:12px;font-weight:700;color:var(--muted)">诊断与修复建议</span>
+              <span v-if="meta.cached" class="badge" style="background:#dbeafe;color:#1e40af">已缓存</span>
+              <span v-if="meta.mock" class="badge" style="background:#f3e8ff;color:#6b21a8">离线模式</span>
+            </div>
             <div style="display:flex;gap:6px">
-              <span v-if="meta.cached" class="badge" style="background:#dbeafe;color:#1e40af">Redis 缓存命中</span>
-              <span v-if="meta.mock" class="badge" style="background:#f3e8ff;color:#6b21a8">Mock 模式</span>
+              <button type="button" class="btn action-btn" @click="copyAdvice">
+                {{ copied ? '已复制' : '复制建议' }}
+              </button>
+              <button
+                v-if="showApplyButton && extractedCode"
+                type="button"
+                class="btn action-btn btn-primary"
+                @click="applySuggestedCode"
+              >
+                应用代码到编辑器
+              </button>
             </div>
           </div>
-          <pre style="white-space:pre-wrap;background:transparent;border:none;padding:0;margin:0;font-family:inherit;font-size:14px">{{ tokensText }}</pre>
+          <div class="markdown-body" v-html="renderedMarkdown"></div>
         </div>
 
         <!-- 50302 规则降级提醒 -->
@@ -73,15 +99,22 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { diagnoseStream } from '../api/client'
+import { extractLastCodeBlock, renderMarkdown } from '../utils/markdown'
 
 const props = defineProps({
   submissionId: { type: [Number, String], required: true },
+  showApplyButton: { type: Boolean, default: true },
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'apply-code'])
 
 const question = ref('')
+const quickQuestions = [
+  '为什么报错？怎么改？',
+  '时间复杂度还能优化吗？',
+  '帮我检查边界条件',
+]
 const running = ref(false)
 const toolSteps = ref([])
 const tokensText = ref('')
@@ -89,7 +122,11 @@ const circuitMessage = ref('')
 const httpError = ref('')
 const degradedBanner = ref('')
 const meta = ref({ cached: false, mock: false })
+const copied = ref(false)
 let abortCtrl = null
+
+const renderedMarkdown = computed(() => renderMarkdown(tokensText.value))
+const extractedCode = computed(() => extractLastCodeBlock(tokensText.value))
 
 onMounted(() => {
   runDiagnose()
@@ -102,6 +139,27 @@ onUnmounted(() => {
 function handleClose() {
   if (abortCtrl) abortCtrl.abort()
   emit('close')
+}
+
+function askQuick(q) {
+  question.value = q
+  runDiagnose()
+}
+
+async function copyAdvice() {
+  if (!tokensText.value) return
+  try {
+    await navigator.clipboard.writeText(tokensText.value)
+    copied.value = true
+    setTimeout(() => { copied.value = false }, 1500)
+  } catch {
+    // ignore clipboard failures
+  }
+}
+
+function applySuggestedCode() {
+  if (!extractedCode.value) return
+  emit('apply-code', extractedCode.value)
 }
 
 async function runDiagnose() {
@@ -124,7 +182,7 @@ async function runDiagnose() {
         signal: abortCtrl.signal,
         onHttpError(err) {
           if (err.code === 50301 || err.status === 503) {
-            circuitMessage.value = `网关熔断器已触发（${err.code || 50301}）：AI 服务暂时不可用，主判题功能完全不受影响。${err.message ? ' 详情: ' + err.message : ''}`
+            circuitMessage.value = 'AI 服务暂时不可用，核心判题功能不受影响，请稍后重试。'
           } else {
             httpError.value = `${err.message || '诊断请求失败'} (code: ${err.code || err.status})`
           }
@@ -142,7 +200,7 @@ async function runDiagnose() {
           } else if (eventType === 'token') {
             tokensText.value += data.content || ''
           } else if (eventType === 'error') {
-            degradedBanner.value = `已降级（${data.code || 50302}）：${data.message || '大模型超时或限流，已展示基础规则分析。'}`
+            degradedBanner.value = '模型响应超时，已展示基础诊断分析。'
           } else if (eventType === 'done') {
             meta.value = { cached: Boolean(data.cached), mock: Boolean(data.mock) }
           }
@@ -166,10 +224,10 @@ async function runDiagnose() {
   background: rgba(15, 23, 42, 0.35);
   display: flex;
   justify-content: flex-end;
-  z-index: 40;
+  z-index: 60;
 }
 .drawer {
-  width: 520px;
+  width: 560px;
   max-width: 96vw;
   height: 100%;
   background: var(--surface);
@@ -190,5 +248,26 @@ async function runDiagnose() {
   border-radius: 8px;
   padding: 10px 12px;
   background: #ffffff;
+}
+.chip-btn {
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chip-btn:hover:not(:disabled) {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+.chip-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.action-btn {
+  padding: 3px 9px;
+  font-size: 12px;
 }
 </style>

@@ -9,7 +9,8 @@ CREATE DATABASE :"db" DBCOMPATIBILITY = 'PG';
 SQL
 
   # 5.0.0 rejects accept_empty_str. PG mode already preserves '' in TEXT.
-  # Skip only that SET, preserving all DDL and seed data from the shared file.
-  sed "/^SET behavior_compat_options = 'accept_empty_str';$/d" /opt/oj/init_opengauss.sql |
+  # Strip any CR from Windows checkouts and skip only that SET.
+  tr -d '\r' < /opt/oj/init_opengauss.sql |
+    sed "/^SET behavior_compat_options = 'accept_empty_str';$/d" |
     gsql -v ON_ERROR_STOP=1 -d "$target"
 )

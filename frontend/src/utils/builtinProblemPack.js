@@ -1,0 +1,186 @@
+/**
+ * Built-in 7 classic algorithm problems matching deploy/sql/init_opengauss.sql (#6..#12)
+ * for one-click admin batch import into a fresh or existing OJ instance.
+ */
+export const BUILTIN_EXPANSION_PROBLEMS = [
+  {
+    title: 'Palindrome Number（回文数判断）',
+    difficulty: 'Easy',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给你一个整数 x，如果 x 是一个回文整数（正序和倒序读都一样），输出 true，否则输出 false。注意负数不可能是回文数。',
+    input_desc: '一行输入一个整数 x（-10^9 <= x <= 10^9）。',
+    output_desc: '输出 true 或 false。',
+    samples: [
+      { input: '121\n', output: 'true\n' },
+      { input: '-121\n', output: 'false\n' },
+    ],
+    test_cases: [
+      { input: '121\n', output: 'true\n' },
+      { input: '-121\n', output: 'false\n' },
+      { input: '10\n', output: 'false\n' },
+      { input: '0\n', output: 'true\n' },
+      { input: '12321\n', output: 'true\n' },
+      { input: '123456\n', output: 'false\n' },
+    ],
+  },
+  {
+    title: 'Binary Search（有序数组二分查找）',
+    difficulty: 'Easy',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给定一个严格升序排列的整数数组 nums 和一个目标值 target，请使用二分查找返回 target 的 0-based 下标；如果不存在，输出 -1。',
+    input_desc: '第一行输入两个整数 N 和 target（1 <= N <= 100000）。第二行输入 N 个严格升序排列的整数。',
+    output_desc: '输出一个整数，表示目标下标或 -1。',
+    samples: [
+      { input: '6 9\n-1 0 3 5 9 12\n', output: '4\n' },
+      { input: '6 2\n-1 0 3 5 9 12\n', output: '-1\n' },
+    ],
+    test_cases: [
+      { input: '6 9\n-1 0 3 5 9 12\n', output: '4\n' },
+      { input: '6 2\n-1 0 3 5 9 12\n', output: '-1\n' },
+      { input: '1 5\n5\n', output: '0\n' },
+      { input: '1 3\n5\n', output: '-1\n' },
+      { input: '5 -10\n-10 -5 0 5 10\n', output: '0\n' },
+      { input: '5 10\n-10 -5 0 5 10\n', output: '4\n' },
+    ],
+  },
+  {
+    title: 'Maximum Subarray（最大子数组和）',
+    difficulty: 'Medium',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给你一个整数数组 nums，请你找出一个具有最大和的连续子数组（子数组最少包含一个元素），输出其最大和。',
+    input_desc: '第一行输入一个整数 N（1 <= N <= 100000）。第二行输入 N 个整数。',
+    output_desc: '输出一个整数，表示最大连续子数组和。',
+    samples: [
+      { input: '9\n-2 1 -3 4 -1 2 1 -5 4\n', output: '6\n' },
+      { input: '5\n5 4 -1 7 8\n', output: '23\n' },
+    ],
+    test_cases: [
+      { input: '9\n-2 1 -3 4 -1 2 1 -5 4\n', output: '6\n' },
+      { input: '1\n1\n', output: '1\n' },
+      { input: '5\n5 4 -1 7 8\n', output: '23\n' },
+      { input: '3\n-5 -2 -9\n', output: '-2\n' },
+      { input: '4\n-1 3 -2 4\n', output: '5\n' },
+    ],
+  },
+  {
+    title: 'Merge Intervals（合并重叠区间）',
+    difficulty: 'Medium',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '以若干区间 [l, r] 表示一个集合，请合并所有重叠或端点相接的区间，并按左端点升序输出合并后的不相交区间。',
+    input_desc: '第一行输入一个整数 N（1 <= N <= 10000）。接下来 N 行每行两个整数 l 和 r（l <= r）。',
+    output_desc: '输出若干行，每行两个整数 l 和 r，以空格分隔。',
+    samples: [
+      { input: '4\n1 3\n2 6\n8 10\n15 18\n', output: '1 6\n8 10\n15 18\n' },
+      { input: '2\n1 4\n4 5\n', output: '1 5\n' },
+    ],
+    test_cases: [
+      { input: '4\n1 3\n2 6\n8 10\n15 18\n', output: '1 6\n8 10\n15 18\n' },
+      { input: '2\n1 4\n4 5\n', output: '1 5\n' },
+      { input: '3\n1 10\n2 3\n4 8\n', output: '1 10\n' },
+      { input: '3\n6 8\n1 3\n2 4\n', output: '1 4\n6 8\n' },
+      { input: '1\n5 5\n', output: '5 5\n' },
+    ],
+  },
+  {
+    title: '0-1 Knapsack（0-1 背包问题）',
+    difficulty: 'Medium',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '有 N 件物品和一个容量为 W 的背包。每件物品只能选一次，第 i 件物品的重量为 w_i、价值为 v_i。求装入背包的物品总价值最大值。',
+    input_desc: '第一行输入两个整数 N 和 W（1 <= N <= 200，0 <= W <= 5000）。接下来 N 行每行两个整数 w_i 和 v_i。',
+    output_desc: '输出一个整数，表示最大总价值。',
+    samples: [
+      { input: '3 4\n1 15\n3 20\n4 30\n', output: '35\n' },
+      { input: '4 5\n2 3\n1 2\n3 4\n2 2\n', output: '7\n' },
+    ],
+    test_cases: [
+      { input: '3 4\n1 15\n3 20\n4 30\n', output: '35\n' },
+      { input: '4 5\n2 3\n1 2\n3 4\n2 2\n', output: '7\n' },
+      { input: '2 3\n4 10\n5 20\n', output: '0\n' },
+      { input: '3 10\n5 10\n4 40\n6 30\n', output: '70\n' },
+      { input: '1 10\n10 99\n', output: '99\n' },
+    ],
+  },
+  {
+    title: 'Shortest Path in Grid（网格最短路径）',
+    difficulty: 'Medium',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给定一个 R × C 的 01 网格，0 表示可通行，1 表示障碍物。每次可向上下左右四个方向移动一步，求从左上角 (0, 0) 到右下角 (R-1, C-1) 的最少步数；若无法到达输出 -1。',
+    input_desc: '第一行输入两个整数 R 和 C（1 <= R, C <= 200）。接下来 R 行每行 C 个以空格分隔的 0 或 1。',
+    output_desc: '输出一个整数，表示最少步数或 -1。',
+    samples: [
+      { input: '3 3\n0 0 0\n1 1 0\n0 0 0\n', output: '4\n' },
+      { input: '2 2\n0 1\n1 0\n', output: '-1\n' },
+    ],
+    test_cases: [
+      { input: '3 3\n0 0 0\n1 1 0\n0 0 0\n', output: '4\n' },
+      { input: '2 2\n0 1\n1 0\n', output: '-1\n' },
+      { input: '1 1\n0\n', output: '0\n' },
+      { input: '1 1\n1\n', output: '-1\n' },
+      { input: '3 4\n0 0 1 0\n0 0 0 0\n1 1 1 0\n', output: '5\n' },
+    ],
+  },
+  {
+    title: 'Edit Distance（编辑距离）',
+    difficulty: 'Hard',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给你两个仅含小写字母的字符串 word1 和 word2，你可以对一个单词进行插入、删除或替换一个字符的操作，请计算将 word1 转换成 word2 所使用的最少操作数。',
+    input_desc: '两行分别输入字符串 word1 和 word2（1 <= |word1|, |word2| <= 500）。',
+    output_desc: '输出一个整数，表示最少操作数。',
+    samples: [
+      { input: 'horse\nros\n', output: '3\n' },
+      { input: 'intention\nexecution\n', output: '5\n' },
+    ],
+    test_cases: [
+      { input: 'horse\nros\n', output: '3\n' },
+      { input: 'intention\nexecution\n', output: '5\n' },
+      { input: 'abc\nabc\n', output: '0\n' },
+      { input: 'a\nb\n', output: '1\n' },
+      { input: 'kitten\nsitting\n', output: '3\n' },
+    ],
+  },
+]
+
+export const SAMPLE_BATCH_JSON = [
+  {
+    title: 'Reverse String（反转字符串）',
+    difficulty: 'Easy',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '给定一个不含空格的字符串 `s`，请将其反转后输出。',
+    input_desc: '一行包含一个字符串 `s`（`1 <= |s| <= 100000`）。',
+    output_desc: '输出反转后的字符串。',
+    samples: [
+      { input: 'hello\n', output: 'olleh\n' },
+    ],
+    test_cases: [
+      { input: 'hello\n', output: 'olleh\n' },
+      { input: 'bitoj\n', output: 'jotib\n' },
+      { input: 'a\n', output: 'a\n' },
+    ],
+  },
+  {
+    title: 'Fibonacci Number（斐波那契数列）',
+    difficulty: 'Easy',
+    time_limit_ms: 2000,
+    memory_limit_mb: 256,
+    description: '已知 `F(0) = 0, F(1) = 1`，当 `n >= 2` 时 `F(n) = F(n-1) + F(n-2)`。给定整数 `n`，输出 `F(n)`。',
+    input_desc: '一行输入一个整数 `n`（`0 <= n <= 50`）。',
+    output_desc: '输出一个整数，表示 `F(n)`。',
+    samples: [
+      { input: '10\n', output: '55\n' },
+    ],
+    test_cases: [
+      { input: '0\n', output: '0\n' },
+      { input: '1\n', output: '1\n' },
+      { input: '10\n', output: '55\n' },
+      { input: '20\n', output: '6765\n' },
+    ],
+  },
+]

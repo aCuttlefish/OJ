@@ -1,10 +1,19 @@
 <template>
   <div>
     <header class="topbar">
-      <router-link to="/" class="brand">
-        <span>OJ Microservices</span>
-        <span class="badge" style="background:#e0e7ff;color:#3730a3">Go + Python + AI Agent</span>
-      </router-link>
+      <div style="display:flex;align-items:center">
+        <router-link to="/" class="brand">
+          <span>BIT OJ</span>
+        </router-link>
+        <nav class="nav-links">
+          <router-link to="/" class="nav-link" exact-active-class="router-link-active">题库</router-link>
+          <router-link to="/lists" class="nav-link">
+            待做题单
+            <span v-if="todoCount > 0" class="nav-badge">{{ todoCount }}</span>
+          </router-link>
+          <router-link to="/submissions" class="nav-link">提交记录</router-link>
+        </nav>
+      </div>
 
       <div style="display:flex;align-items:center;gap:12px">
         <template v-if="currentUser">
@@ -26,12 +35,20 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import AuthModal from './components/AuthModal.vue'
 import { clearSession, fetchMe, getSavedUser } from './api/client'
+import { getDefaultTodoCount, setTodoStoreUser } from './utils/todoStore'
 
 const currentUser = ref(getSavedUser())
 const showAuth = ref(false)
+const todoCount = computed(() => getDefaultTodoCount())
+
+watch(
+  () => currentUser.value?.username,
+  (username) => setTodoStoreUser(username),
+  { immediate: true }
+)
 
 onMounted(async () => {
   if (localStorage.getItem('oj_token')) {
