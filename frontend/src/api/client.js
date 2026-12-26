@@ -157,7 +157,7 @@ export async function fetchSubmissions(problemId, page = 1, pageSize = 20) {
  * Handles non-SSE JSON responses (50301 circuit open, 401/403/404/429) cleanly.
  */
 export async function diagnoseStream(
-  { submissionId, userQuestion },
+  { submissionId, userQuestion, mode = 'fix', history = [] },
   { onEvent, onHttpError, signal }
 ) {
   const headers = { 'Content-Type': 'application/json' }
@@ -172,6 +172,8 @@ export async function diagnoseStream(
     body: JSON.stringify({
       submission_id: Number(submissionId),
       user_question: userQuestion || '',
+      mode,
+      history,
       stream: true,
     }),
     signal,

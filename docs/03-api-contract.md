@@ -242,14 +242,16 @@
   - **前置校验与流启动顺序（严禁颠倒，防止 IDOR 越权绕过与流开始后无法返回 403/404 HTTP 状态码）**：
     1. 校验 `X-User-Id` 为正整数（否则 HTTP `401` + `40101`）；
     2. **在检查 Redis 缓存与创建 SSE `StreamingResponse` 之前**，先调用 `GET /internal/v1/submissions/{submission_id}/detail`：若不存在直接返回 HTTP `404` JSON `40401`；若 `detail.user_id != X-User-Id && X-User-Role != "admin"` 直接返回 HTTP `403` JSON `40301`；
-    3. 仅当提交已达终态（`AC/WA/TLE/RE/CE/SE`）时检查 Redis 缓存 `oj:ai:cache:{sha256}`（Key 计算公式：`sha256(f"{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}")`，存入统一 JSON `{"analysis": "...", "suggested_code": "...", "tool_trace": [...], "mock": false}` 供流式/非流式共用）；
-    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ...}`；未命中缓存时运行工具调用闭环（初始 Prompt 仅向模型传 `submission_id`、`user_question` 与工具定义而不提前塞入源码全文，待模型调用 `get_submission_context` 时工具执行器强制校验 `args["submission_id"] == req.submission_id` 防 Prompt 注入 IDOR 并直接返回前置上下文，随后联动 `run_dry_judge`）。
-  - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`）:
+    3. 仅当提交已达终态（`AC/WA/TLE/MLE/RE/CE/SE`）且非多轮追问（`history` 为空）时检查 Redis 缓存 `oj:ai:cache:{sha256}`（Key 计算公式：`sha256(f"{runtime_mode}:{diagnose_mode}:{model}:{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}:{fail_sig}:{err_sig}")`，存入统一 JSON `{"analysis": "...", "suggested_code": "...", "tool_trace": [...], "mock": false, "mode": "fix", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}` 供流式/非流式共用）；
+    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ..., "mode": ..., "usage": ...}`；未命中缓存时运行工具调用闭环（初始 Prompt 仅向模型传 `submission_id`、`user_question` 与工具定义而不提前塞入源码全文，待模型调用 `get_submission_context` 时工具执行器强制校验 `args["submission_id"] == req.submission_id` 防 Prompt 注入 IDOR 并用 `<untrusted_student_code>` 标签隔离用户代码，随后按需联动 `run_dry_judge`，默认上限 `AI_MAX_DRY_RUN_CALLS=2`，`hint` 模式上限 `1`）。
+  - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`；`mode` 可选 `"fix"` | `"hint"` 默认 `"fix"`；`history` 可选多轮历史，最多接收 10 条、实际保留最后 6 条非空消息，每条内容截断至 2000 字符）:
     ```json
     {
       "submission_id": 1001,
       "user_question": "为什么会超时？怎么改成能过的版本？",
-      "stream": true
+      "stream": true,
+      "mode": "fix",
+      "history": []
     }
     ```
   - 当 `stream: true` 时，返回 `Content-Type: text/event-stream`，按以下标准 SSE 事件格式输出：
@@ -270,11 +272,11 @@
     data: {"content": "你的代码使用了 O(N^2) 试除法..."}
 
     event: done
-    data: {"cached": false, "mock": false}
+    data: {"cached": false, "mock": false, "mode": "fix", "usage": {"prompt_tokens": 640, "completion_tokens": 180, "total_tokens": 820}}
     ```
   - **LLM 超时/限流降级协议（冻结）**：
     - 当 `stream: true` 时：`ai-agent` 先发送至少一条 `event: token` 输出基于 `failed_case`/`error_output` 拼装的规则化诊断摘要，随后发送 `event: error`（`{"code": 50302, "message": "LLM服务超时或限流，已返回基础错因分析", "degraded": true}`）并关闭流。
-    - 当 `stream: false` 时：返回 HTTP `200` + `{ "code": 50302, "message": "llm degraded", "data": { "analysis": "...", "suggested_code": "", "tool_trace": [...], "cached": false, "mock": false, "degraded": true }, "request_id": "..." }`。
+    - 当 `stream: false` 时：返回 HTTP `200` + `{ "code": 50302, "message": "llm degraded", "data": { "analysis": "...", "suggested_code": "", "tool_trace": [...], "cached": false, "mock": false, "degraded": true, "mode": "fix", "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 } }, "request_id": "..." }`。
     - 若 `ai-agent` 本身宕机未返回响应头，由 `gateway-auth` 熔断器直接返回 HTTP `503` + `{"code": 50301, ...}`。
   - 正常 `stream: false` 返回标准 JSON 信封：
     ```json
@@ -290,7 +292,9 @@
         ],
         "cached": false,
         "mock": false,
-        "degraded": false
+        "degraded": false,
+        "mode": "fix",
+        "usage": { "prompt_tokens": 640, "completion_tokens": 180, "total_tokens": 820 }
       },
       "request_id": "..."
     }
@@ -450,7 +454,7 @@
 | `oj:submission:{id}` | 已达终态的提交结果缓存 | `120s` | `problem-submission` |
 | `oj:idem:{user_id}:{key}` | 防重复提交幂等锁 | `30s` | `problem-submission` |
 | `oj:ratelimit:{user_id}:{route_key}` | 网关用户级限流窗口 | `60s` | `gateway-auth` |
-| `oj:ai:cache:{sha256}` | 相同代码与问题诊断结果缓存（仅终态写入） | `3600s` | `ai-agent` |
+| `oj:ai:cache:{sha256}` | 诊断结果缓存（哈希含 `runtime_mode:diagnose_mode:model`、题目、语言、状态、代码、提问及失败用例/报错签名，仅终态且非追问写入） | `3600s` | `ai-agent` |
 
 ---
 
@@ -458,4 +462,4 @@
 
 - `GET /health`：**豁免标准信封，直接返回扁平 JSON**：
   `{ "status": "ok" | "degraded" | "down", "service": "<service_name>", "dependencies": { "<dep>": "ok" | "down" } }`。各服务核心依赖（`gateway-auth` 的 OpenGauss、`problem-submission` 的 OpenGauss/RabbitMQ、`judge-worker` 的 RabbitMQ）不可达返回 HTTP `503`（`down`）；仅可降级依赖（`gateway-auth`/`problem-submission`/`ai-agent` 中的 Redis）不可达时返回 HTTP `200`（`degraded`）。
-- `GET /metrics`：暴露 Prometheus 文本格式指标：基础指标必须包含 `http_requests_total{method, path, status}` 与 `http_request_duration_seconds{method, path}`（其中 `path` 使用路由模板如 `/api/v1/submissions/:id`，严禁使用原始 ID 导致指标基数爆炸）；`judge-worker` 额外包含 `oj_judge_tasks_total{status=...}`。
+- `GET /metrics`：暴露 Prometheus 文本格式指标：基础指标必须包含 `http_requests_total{method, path, status}` 与 `http_request_duration_seconds{method, path}`（其中 `path` 使用路由模板如 `/api/v1/submissions/:id`，严禁使用原始 ID 导致指标基数爆炸）；`judge-worker` 额外包含 `oj_judge_tasks_total{status=...}`；`ai-agent` 额外包含 `ai_llm_tokens_total{type="prompt"|"completion"}`。

@@ -29,12 +29,40 @@ class ToolCallDelta:
 
 
 @dataclass
+class TokenUsage:
+    """大模型单次或累计 Token 用量。"""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+    def add(self, other: "TokenUsage") -> None:
+        self.prompt_tokens += max(0, int(other.prompt_tokens or 0))
+        self.completion_tokens += max(0, int(other.completion_tokens or 0))
+        added_total = int(other.total_tokens or 0)
+        if added_total > 0:
+            self.total_tokens += added_total
+        else:
+            self.total_tokens += max(0, int(other.prompt_tokens or 0)) + max(
+                0, int(other.completion_tokens or 0)
+            )
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+        }
+
+
+@dataclass
 class StreamChunk:
     """对 OpenAI ``chat.completions`` 流式分片做的统一抽象，便于测试替换。"""
 
     content: str | None = None
     tool_call_deltas: list[ToolCallDelta] = field(default_factory=list)
     finish_reason: str | None = None
+    usage: TokenUsage | None = None
 
 
 class LLMBackend:
@@ -48,10 +76,28 @@ def _describe(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _parse_usage(raw_usage: Any) -> TokenUsage | None:
+    if raw_usage is None:
+        return None
+    if isinstance(raw_usage, dict):
+        p = int(raw_usage.get("prompt_tokens") or 0)
+        c = int(raw_usage.get("completion_tokens") or 0)
+        t = int(raw_usage.get("total_tokens") or 0)
+    else:
+        p = int(getattr(raw_usage, "prompt_tokens", 0) or 0)
+        c = int(getattr(raw_usage, "completion_tokens", 0) or 0)
+        t = int(getattr(raw_usage, "total_tokens", 0) or 0)
+    if p == 0 and c == 0 and t == 0:
+        return None
+    return TokenUsage(prompt_tokens=p, completion_tokens=c, total_tokens=t or (p + c))
+
+
 def _convert_chunk(raw: Any) -> StreamChunk:
+    # OpenAI / DeepSeek 流式 usage 在尾帧产出，此时 choices 往往为空列表，必须先解析 usage
+    usage = _parse_usage(getattr(raw, "usage", None))
     choices = getattr(raw, "choices", None) or []
     if not choices:
-        return StreamChunk()
+        return StreamChunk(usage=usage)
     choice = choices[0]
     delta = getattr(choice, "delta", None)
     content = getattr(delta, "content", None) if delta is not None else None
@@ -71,6 +117,7 @@ def _convert_chunk(raw: Any) -> StreamChunk:
         content=content,
         tool_call_deltas=deltas,
         finish_reason=getattr(choice, "finish_reason", None),
+        usage=usage,
     )
 
 
@@ -111,8 +158,11 @@ class OpenAIBackend(LLMBackend):
             "model": self.settings.llm_model,
             "messages": messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
             "temperature": 0.2,
         }
+        if self.settings.llm_max_tokens > 0:
+            kwargs["max_tokens"] = self.settings.llm_max_tokens
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"

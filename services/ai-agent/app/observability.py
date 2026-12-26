@@ -60,6 +60,11 @@ AI_TOOL_CALLS_TOTAL = Counter(
     "Number of Function Calling tool executions",
     ["tool", "status"],
 )
+AI_LLM_TOKENS_TOTAL = Counter(
+    "ai_llm_tokens_total",
+    "Total LLM tokens consumed by ai-agent",
+    ["type"],
+)
 
 
 class ObservabilityMiddleware:

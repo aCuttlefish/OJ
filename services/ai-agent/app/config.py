@@ -25,6 +25,8 @@ JUDGE_TIMEOUT_SECONDS = 20.0
 
 # 工具调用最大轮次，防止模型死循环
 DEFAULT_MAX_TOOL_ROUNDS = 4
+DEFAULT_MAX_DRY_RUN_CALLS = 2
+DEFAULT_LLM_MAX_TOKENS = 2048
 
 # 判题状态枚举（严格全大写）
 STATUS_PENDING = "PENDING"
@@ -140,8 +142,10 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 25.0
+    llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS
     llm_mock_mode: bool = True
     max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS
+    max_dry_run_calls: int = DEFAULT_MAX_DRY_RUN_CALLS
 
     # --- 缓存 ---
     ai_cache_enabled: bool = True
@@ -170,8 +174,10 @@ class Settings:
             llm_api_key=_str("LLM_API_KEY", ""),
             llm_model=_str("LLM_MODEL", "deepseek-chat"),
             llm_timeout_seconds=_float("LLM_TIMEOUT_SECONDS", 25.0),
+            llm_max_tokens=_int("LLM_MAX_TOKENS", DEFAULT_LLM_MAX_TOKENS),
             llm_mock_mode=_bool("LLM_MOCK_MODE", False),
             max_tool_rounds=_int("AI_MAX_TOOL_ROUNDS", DEFAULT_MAX_TOOL_ROUNDS),
+            max_dry_run_calls=_int("AI_MAX_DRY_RUN_CALLS", DEFAULT_MAX_DRY_RUN_CALLS),
             ai_cache_enabled=_bool("AI_CACHE_ENABLED", True),
         )
         if settings.discovery_mode not in {"nacos", "static"}:
@@ -207,6 +213,8 @@ class Settings:
             "llm_mock_mode": self.llm_mock_mode,
             "llm_model": self.llm_model,
             "llm_timeout_seconds": self.llm_timeout_seconds,
+            "llm_max_tokens": self.llm_max_tokens,
+            "max_dry_run_calls": self.max_dry_run_calls,
             "internal_api_token": "***" if self.internal_api_token else "",
             "llm_api_key": "***" if self.llm_api_key else "",
         }

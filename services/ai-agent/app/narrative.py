@@ -129,7 +129,13 @@ def build_rule_based_analysis(detail: dict) -> str:
     return "\n".join(lines)
 
 
-def build_mock_analysis(detail: dict, dry_result: dict | None, boundary: BoundaryCase) -> str:
+def build_mock_analysis(
+    detail: dict,
+    dry_result: dict | None,
+    boundary: BoundaryCase,
+    *,
+    mode: str = "fix",
+) -> str:
     """Mock 模式下的完整诊断文本（结构化、确定性，答辩可复现）。"""
     status = _text(detail.get("status")) or "UNKNOWN"
     title = _text(detail.get("problem_title")) or f"题目 {detail.get('problem_id')}"
@@ -181,13 +187,23 @@ def build_mock_analysis(detail: dict, dry_result: dict | None, boundary: Boundar
     else:
         lines.append("- 沙箱未返回有效结果，可能是判题服务暂时不可用。")
 
-    lines += [
-        "",
-        "四、修复建议",
-        f"- 针对 {status}（{status_label(status)}）：{_STATUS_ADVICE.get(status, '请逐项核对代码逻辑。')}",
-        "- 修复后用同一组边界输入重新提交，确认判题状态从失败变为 AC。",
-        "- 当前为 Mock 模式，未生成具体修复代码；设置 LLM_MOCK_MODE=false 并配置真实模型后可获得修复代码。",
-    ]
+    if mode == "hint":
+        lines += [
+            "",
+            "四、启发提示",
+            "- 观察上面失败用例的输入、期望输出与实际输出，差异出现在哪一步？",
+            f"- 结合状态 {status}（{status_label(status)}）：{_STATUS_ADVICE.get(status, '请逐项核对代码逻辑。')}",
+            "- 试着自己构造一组最小反例，手动走一遍循环或条件分支再修改提交。",
+            "- 当前为启发提示（Mock 模式），不直接给出完整修复代码。",
+        ]
+    else:
+        lines += [
+            "",
+            "四、修复建议",
+            f"- 针对 {status}（{status_label(status)}）：{_STATUS_ADVICE.get(status, '请逐项核对代码逻辑。')}",
+            "- 修复后用同一组边界输入重新提交，确认判题状态从失败变为 AC。",
+            "- 当前为 Mock 模式，未生成具体修复代码；设置 LLM_MOCK_MODE=false 并配置真实模型后可获得修复代码。",
+        ]
     return "\n".join(lines)
 
 

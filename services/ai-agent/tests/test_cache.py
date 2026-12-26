@@ -22,23 +22,46 @@ from app.service import compute_cache_key
 HEADERS = {"X-User-Id": "2", "X-User-Role": "user"}
 
 
-def test_cache_key_matches_frozen_formula():
+def test_cache_key_isolates_mode_model_and_failure_signature():
     detail = DETAIL_TLE
     question = "  为什么会超时？  "  # 前后空格应被 strip
+    failed = detail["failed_case"]
+    fail_sig = f"{failed['case_index']}:{failed['input']}:{failed['expected']}:{failed['actual']}"
+    err_sig = (detail.get("error_output") or "").strip()
     expected_raw = (
-        f"{detail['problem_id']}:{detail['language']}:{detail['status']}:"
-        f"{detail['code'].strip()}:{question.strip()}"
+        f"llm:fix:deepseek-chat:{detail['problem_id']}:{detail['language']}:{detail['status']}:"
+        f"{detail['code'].strip()}:{question.strip()}:{fail_sig}:{err_sig}"
     )
     expected = "oj:ai:cache:" + hashlib.sha256(expected_raw.encode("utf-8")).hexdigest()
-    assert compute_cache_key(detail, question) == expected
+    assert compute_cache_key(detail, question, mode="llm", model="deepseek-chat") == expected
+    # 诊断模式 fix 与 hint 必须隔离
+    assert compute_cache_key(
+        detail, question, mode="llm", model="deepseek-chat", diagnose_mode="fix"
+    ) != compute_cache_key(
+        detail, question, mode="llm", model="deepseek-chat", diagnose_mode="hint"
+    )
     # 空白问题与空问题一致
-    assert compute_cache_key(detail, "") == compute_cache_key(detail, None)
+    assert compute_cache_key(detail, "", mode="mock", model="mock") == compute_cache_key(
+        detail, None, mode="mock", model="mock"
+    )
+    # Mock 与真实模型隔离，不同模型隔离
+    assert compute_cache_key(detail, "", mode="mock", model="mock") != compute_cache_key(
+        detail, "", mode="llm", model="deepseek-chat"
+    )
+    assert compute_cache_key(detail, "", mode="llm", model="deepseek-chat") != compute_cache_key(
+        detail, "", mode="llm", model="gpt-4o"
+    )
+    # 失败用例变化后不复用旧诊断
+    changed = dict(detail, failed_case={**failed, "case_index": failed["case_index"] + 1})
+    assert compute_cache_key(detail, "", mode="llm", model="deepseek-chat") != compute_cache_key(
+        changed, "", mode="llm", model="deepseek-chat"
+    )
 
 
 def test_cache_hit_stream_outputs_token_and_done_without_calling_llm():
     stub = DownstreamStub(detail=DETAIL_TLE, dry_run=DRY_RUN_TLE_RESULT)
     app, settings, cache = build_app(stub)
-    key = compute_cache_key(DETAIL_TLE, "")
+    key = compute_cache_key(DETAIL_TLE, "", mode="mock", model="mock")
     cached_payload = {
         "analysis": "这是缓存的诊断结论。",
         "suggested_code": "print(1)",
@@ -55,7 +78,12 @@ def test_cache_hit_stream_outputs_token_and_done_without_calling_llm():
     assert status == 200
     assert event_names(events) == ["token", "done"]
     assert events[0]["data"]["content"] == "这是缓存的诊断结论。"
-    assert events[1]["data"] == {"cached": True, "mock": True}
+    assert events[1]["data"] == {
+        "cached": True,
+        "mock": True,
+        "mode": "fix",
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
     # 命中缓存后不应该再调用沙箱
     assert stub.judge_requests == []
 
@@ -63,7 +91,7 @@ def test_cache_hit_stream_outputs_token_and_done_without_calling_llm():
 def test_cache_hit_non_stream_returns_cached_flag():
     stub = DownstreamStub(detail=DETAIL_TLE, dry_run=DRY_RUN_TLE_RESULT)
     app, _, cache = build_app(stub)
-    key = compute_cache_key(DETAIL_TLE, "")
+    key = compute_cache_key(DETAIL_TLE, "", mode="mock", model="mock")
     cached_payload = {
         "analysis": "缓存结论",
         "suggested_code": "print(1)",
@@ -96,7 +124,7 @@ def test_cache_hit_non_stream_returns_cached_flag():
 def test_cache_written_after_first_diagnosis_and_reused():
     stub = DownstreamStub(detail=DETAIL_TLE, dry_run=DRY_RUN_TLE_RESULT)
     app, _, cache = build_app(stub)
-    key = compute_cache_key(DETAIL_TLE, "")
+    key = compute_cache_key(DETAIL_TLE, "", mode="mock", model="mock")
 
     async def scenario():
         async with app_client(app) as client:
@@ -106,14 +134,24 @@ def test_cache_written_after_first_diagnosis_and_reused():
 
     (_, _, first_events, _), (_, _, second_events, _) = run(scenario())
 
-    assert first_events[-1]["data"] == {"cached": False, "mock": True}
-    assert second_events[-1]["data"] == {"cached": True, "mock": True}
+    assert first_events[-1]["data"] == {
+        "cached": False,
+        "mock": True,
+        "mode": "fix",
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+    assert second_events[-1]["data"] == {
+        "cached": True,
+        "mock": True,
+        "mode": "fix",
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
 
     stored = cache.store.get(key)
     assert stored is not None
     payload, ttl = stored
     assert ttl == 3600
-    assert set(payload) == {"analysis", "suggested_code", "tool_trace", "mock"}
+    assert set(payload) == {"analysis", "suggested_code", "tool_trace", "mock", "mode", "usage"}
     assert payload["mock"] is True
     # 缓存里的分析与流式输出的结论一致
     assert payload["analysis"] == tokens_text(first_events)
@@ -127,7 +165,7 @@ def test_non_terminal_submission_neither_reads_nor_writes_cache():
     detail["failed_case"] = None
     stub = DownstreamStub(detail=detail, dry_run=DRY_RUN_TLE_RESULT)
     app, _, cache = build_app(stub)
-    key = compute_cache_key(detail, "")
+    key = compute_cache_key(detail, "", mode="mock", model="mock")
     stale = {
         "analysis": "不应该被读到的旧缓存",
         "suggested_code": "",

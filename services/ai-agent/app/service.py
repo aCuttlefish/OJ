@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from typing import Any
 
@@ -14,24 +15,46 @@ from .llm import LLMBackend
 from .tools import ToolExecutor
 
 
-def compute_cache_key(detail: dict, user_question: str | None) -> str:
-    """契约冻结公式：
+def _failure_signature(detail: dict) -> tuple[str, str]:
+    failed = detail.get("failed_case")
+    if isinstance(failed, dict):
+        fail_sig = (
+            f"{failed.get('case_index', '')}:"
+            f"{failed.get('input', '')}:"
+            f"{failed.get('expected', '')}:"
+            f"{failed.get('actual', '')}"
+        )
+    else:
+        fail_sig = ""
+    err_sig = (detail.get("error_output") or "").strip()
+    return fail_sig, err_sig
 
-    ``sha256(f"{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}")``
-    """
+
+def compute_cache_key(
+    detail: dict,
+    user_question: str | None,
+    *,
+    mode: str = "",
+    model: str = "",
+    diagnose_mode: str = "fix",
+) -> str:
+    """诊断缓存键：隔离 Mock/真实模型、诊断模式（fix/hint）、模型名及失败用例/报错输出。"""
+    fail_sig, err_sig = _failure_signature(detail)
     raw = (
+        f"{mode}:{diagnose_mode}:{model}:"
         f"{detail.get('problem_id')}:"
         f"{detail.get('language')}:"
         f"{detail.get('status')}:"
         f"{(detail.get('code') or '').strip()}:"
-        f"{(user_question or '').strip()}"
+        f"{(user_question or '').strip()}:"
+        f"{fail_sig}:{err_sig}"
     )
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return AI_CACHE_PREFIX + digest
 
 
 def is_terminal_status(detail: dict) -> bool:
-    """只有终态（AC/WA/TLE/RE/CE/SE）才允许读/写诊断缓存。"""
+    """只有终态（AC/WA/TLE/MLE/RE/CE/SE）才允许读/写诊断缓存。"""
     return str(detail.get("status") or "").upper() in TERMINAL_STATUSES
 
 
@@ -51,6 +74,27 @@ class DiagnoseService:
         self.judge_client = judge_client
         self.cache = cache
         self.llm_backend = llm_backend
+        self._inflight: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+
+    def acquire_flight(self, cache_key: str) -> tuple[bool, asyncio.Future[dict[str, Any] | None]]:
+        """同键并发请求合并（singleflight），避免未命中时重复调用付费 LLM。"""
+        existing = self._inflight.get(cache_key)
+        if existing is not None and not existing.done():
+            return False, existing
+        fut: asyncio.Future[dict[str, Any] | None] = asyncio.get_running_loop().create_future()
+        self._inflight[cache_key] = fut
+        return True, fut
+
+    def finish_flight(
+        self,
+        cache_key: str,
+        fut: asyncio.Future[dict[str, Any] | None],
+        payload: dict[str, Any] | None,
+    ) -> None:
+        if self._inflight.get(cache_key) is fut:
+            self._inflight.pop(cache_key, None)
+        if not fut.done():
+            fut.set_result(payload)
 
     async def fetch_detail(self, submission_id: int, request_id: str = "") -> dict:
         """拉取提交上下文；把下游异常转换成契约错误码。"""
@@ -68,11 +112,26 @@ class DiagnoseService:
             detail = {**detail, "id": int(submission_id)}
         return detail
 
-    def make_executor(self, detail: dict, request_id: str) -> ToolExecutor:
-        return ToolExecutor(self.settings, detail, self.judge_client, request_id)
+    def make_executor(
+        self, detail: dict, request_id: str, *, mode: str = "fix"
+    ) -> ToolExecutor:
+        max_dry_runs = 1 if mode == "hint" else self.settings.max_dry_run_calls
+        return ToolExecutor(
+            self.settings,
+            detail,
+            self.judge_client,
+            request_id,
+            max_dry_run_calls=max_dry_runs,
+        )
 
     def make_agent(
-        self, detail: dict, user_question: str, executor: ToolExecutor
+        self,
+        detail: dict,
+        user_question: str,
+        executor: ToolExecutor,
+        *,
+        mode: str = "fix",
+        history: list[dict] | None = None,
     ) -> BaseAgent:
         return build_agent(
             settings=self.settings,
@@ -80,6 +139,8 @@ class DiagnoseService:
             user_question=user_question,
             executor=executor,
             backend=self.llm_backend,
+            mode=mode,
+            history=history,
         )
 
     # —— 缓存读写（fail-open，Redis 故障不影响诊断）——

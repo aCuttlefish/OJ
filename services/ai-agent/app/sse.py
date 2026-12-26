@@ -45,8 +45,31 @@ def event_token(content: str) -> dict:
     return {"event": EVENT_TOKEN, "data": {"content": content}}
 
 
-def event_done(cached: bool, mock: bool) -> dict:
-    return {"event": EVENT_DONE, "data": {"cached": bool(cached), "mock": bool(mock)}}
+def event_done(
+    cached: bool,
+    mock: bool,
+    *,
+    mode: str = "fix",
+    usage: dict | None = None,
+) -> dict:
+    clean_usage = usage if isinstance(usage, dict) else {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
+    return {
+        "event": EVENT_DONE,
+        "data": {
+            "cached": bool(cached),
+            "mock": bool(mock),
+            "mode": mode,
+            "usage": {
+                "prompt_tokens": int(clean_usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(clean_usage.get("completion_tokens") or 0),
+                "total_tokens": int(clean_usage.get("total_tokens") or 0),
+            },
+        },
+    }
 
 
 def event_error(code: int, message: str, degraded: bool = True) -> dict:

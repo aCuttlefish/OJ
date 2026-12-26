@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -42,6 +43,7 @@ from .sse import (
     EVENT_TOKEN,
     SSE_CONTENT_TYPE,
     SSE_HEADERS,
+    event_done,
     sse_event,
 )
 
@@ -163,6 +165,16 @@ def _same_id(left, right) -> bool:
         return str(left) == str(right)
 
 
+def _normalize_usage(raw_usage: object) -> dict[str, int]:
+    if not isinstance(raw_usage, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    return {
+        "prompt_tokens": int(raw_usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(raw_usage.get("completion_tokens") or 0),
+        "total_tokens": int(raw_usage.get("total_tokens") or 0),
+    }
+
+
 def _cache_data_for_response(cached: dict, *, cached_hit: bool) -> dict:
     return {
         "analysis": cached.get("analysis") or "",
@@ -171,6 +183,8 @@ def _cache_data_for_response(cached: dict, *, cached_hit: bool) -> dict:
         "cached": cached_hit,
         "mock": bool(cached.get("mock")),
         "degraded": False,
+        "mode": cached.get("mode") or "fix",
+        "usage": _normalize_usage(cached.get("usage")),
     }
 
 
@@ -187,21 +201,37 @@ async def _sse_from_cache(cached: dict):
     analysis = cached.get("analysis") or ""
     if analysis:
         yield sse_event(EVENT_TOKEN, {"content": analysis})
-    yield sse_event(EVENT_DONE, {"cached": True, "mock": bool(cached.get("mock"))})
+    done = event_done(
+        cached=True,
+        mock=bool(cached.get("mock")),
+        mode=cached.get("mode") or "fix",
+        usage=_normalize_usage(cached.get("usage")),
+    )
+    yield sse_event(done["event"], done["data"])
 
 
-async def _sse_from_agent(agent: BaseAgent, runtime: Runtime, cache_key: str, terminal: bool):
-    """把 Agent 事件流编码成 SSE，并在正常结束时写回 Redis 缓存。"""
+async def _sse_from_agent(
+    agent: BaseAgent,
+    runtime: Runtime,
+    cache_key: str,
+    terminal: bool,
+    flight: asyncio.Future | None = None,
+):
+    """把 Agent 事件流编码成 SSE，并在正常结束时写回 Redis 缓存及唤醒同键等待者。"""
+    payload_for_flight: dict | None = None
+    gen = agent.events()
     try:
-        async for event in agent.events():
+        async for event in gen:
             name = event["event"]
             if name == EVENT_DONE:
                 # 先落缓存再发 done：避免客户端收到 done 后立刻断开导致缓存没写进去
                 result = agent.result
                 if terminal and not result.degraded and result.analysis:
+                    payload = result.cache_payload()
                     await runtime.service.cache_put(
-                        cache_key, result.cache_payload(), AI_CACHE_TTL_SECONDS
+                        cache_key, payload, AI_CACHE_TTL_SECONDS
                     )
+                    payload_for_flight = payload
             yield sse_event(name, event["data"])
             if name in (EVENT_ERROR, EVENT_DONE):
                 # 降级协议：token（至少一条）→ error → 关闭流；正常则 done 后关闭
@@ -212,6 +242,13 @@ async def _sse_from_agent(agent: BaseAgent, runtime: Runtime, cache_key: str, te
             EVENT_ERROR,
             {"code": CODE_LLM_DEGRADED, "message": "诊断流异常中断，请稍后重试", "degraded": True},
         )
+    finally:
+        try:
+            await gen.aclose()
+        except Exception:  # pragma: no cover
+            pass
+        if flight is not None:
+            runtime.service.finish_flight(cache_key, flight, payload_for_flight)
 
 
 # --------------------------------------------------------------------------- #
@@ -302,17 +339,26 @@ def create_app(
             raise ApiError(403, CODE_FORBIDDEN, "无权查看或诊断他人的提交")
 
         user_question = payload.user_question or ""
+        diagnose_mode = payload.mode
+        history_dicts = [turn.model_dump() for turn in payload.history]
+        is_followup = len(history_dicts) > 0
         terminal = is_terminal_status(detail)
-        cache_key = compute_cache_key(detail, user_question)
+        cacheable = terminal and not is_followup
+        runtime_mode = "mock" if settings.llm_mock_mode else "llm"
+        model_tag = "mock" if settings.llm_mock_mode else settings.llm_model
+        cache_key = compute_cache_key(
+            detail,
+            user_question,
+            mode=runtime_mode,
+            model=model_tag,
+            diagnose_mode=diagnose_mode,
+        )
 
-        # 4) 仅终态提交读缓存
-        cached = await runtime.service.cache_get(cache_key) if terminal else None
-        if cached:
+        def _hit_response(cached_payload: dict):
             AI_CACHE_HITS_TOTAL.labels(stream="true" if stream else "false").inc()
             if stream:
-                # 命中缓存：无需再调 LLM，直接在流内输出 token + done
                 return StreamingResponse(
-                    _sse_from_cache(cached),
+                    _sse_from_cache(cached_payload),
                     media_type=SSE_CONTENT_TYPE,
                     headers=SSE_HEADERS,
                 )
@@ -320,32 +366,73 @@ def create_app(
                 content=envelope(
                     code=CODE_OK,
                     message="ok",
-                    data=_cache_data_for_response(cached, cached_hit=True),
+                    data=_cache_data_for_response(cached_payload, cached_hit=True),
                     request_id=request_id,
                 )
             )
-        if terminal:
+
+        # 4) 仅终态且非多轮追问提交读缓存
+        cached = await runtime.service.cache_get(cache_key) if cacheable else None
+        if cached:
+            return _hit_response(cached)
+
+        # 4.5) 同键并发未命中合并（singleflight），防止重复扣费
+        flight: asyncio.Future | None = None
+        if cacheable and settings.ai_cache_enabled:
+            is_leader, candidate = runtime.service.acquire_flight(cache_key)
+            if not is_leader:
+                wait_timeout = max(settings.llm_timeout_seconds * 2, 30.0)
+                try:
+                    shared = await asyncio.wait_for(asyncio.shield(candidate), timeout=wait_timeout)
+                except Exception:
+                    shared = None
+                if isinstance(shared, dict) and shared.get("analysis"):
+                    return _hit_response(shared)
+                # 前导请求失败或被取消：重新尝试读取缓存或接管执行
+                cached_after = await runtime.service.cache_get(cache_key)
+                if cached_after:
+                    return _hit_response(cached_after)
+                is_leader, flight = runtime.service.acquire_flight(cache_key)
+                if not is_leader:
+                    flight = None
+            else:
+                flight = candidate
+
+        if cacheable:
             AI_CACHE_MISSES_TOTAL.inc()
 
         # 5) 组装 Agent
-        executor = runtime.service.make_executor(detail, request_id)
-        agent = runtime.service.make_agent(detail, user_question, executor)
+        executor = runtime.service.make_executor(detail, request_id, mode=diagnose_mode)
+        agent = runtime.service.make_agent(
+            detail,
+            user_question,
+            executor,
+            mode=diagnose_mode,
+            history=history_dicts,
+        )
 
         # 6) 流式：返回 StreamingResponse 之后才真正发起 LLM / dry-run 调用
         if stream:
             return StreamingResponse(
-                _sse_from_agent(agent, runtime, cache_key, terminal),
+                _sse_from_agent(agent, runtime, cache_key, cacheable, flight=flight),
                 media_type=SSE_CONTENT_TYPE,
                 headers=SSE_HEADERS,
             )
 
         # 7) 非流式：消费完整事件流后返回 JSON 信封
-        result, error_data = await _drain_agent(agent)
-        degraded = bool(result.degraded or error_data)
-        if not degraded and terminal and result.analysis:
-            await runtime.service.cache_put(
-                cache_key, result.cache_payload(), AI_CACHE_TTL_SECONDS
-            )
+        flight_payload: dict | None = None
+        try:
+            result, error_data = await _drain_agent(agent)
+            degraded = bool(result.degraded or error_data)
+            if not degraded and cacheable and result.analysis:
+                payload_out = result.cache_payload()
+                await runtime.service.cache_put(
+                    cache_key, payload_out, AI_CACHE_TTL_SECONDS
+                )
+                flight_payload = payload_out
+        finally:
+            if flight is not None:
+                runtime.service.finish_flight(cache_key, flight, flight_payload)
 
         data = {
             "analysis": result.analysis,
@@ -354,6 +441,8 @@ def create_app(
             "cached": False,
             "mock": bool(result.mock),
             "degraded": degraded,
+            "mode": result.mode,
+            "usage": result.usage.to_dict(),
         }
         if degraded:
             # 契约：降级仍返回 HTTP 200，业务码 50302（避免触发网关熔断）

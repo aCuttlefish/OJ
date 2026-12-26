@@ -50,6 +50,9 @@ def test_get_submission_context_reuses_prefetched_context():
     assert outcome.result["time_limit_ms"] == 1000
     assert outcome.result["failed_case"]["case_index"] == 6
     assert "TLE" in outcome.summary
+    assert outcome.result["code"].startswith("<untrusted_student_code>\n")
+    assert outcome.result["code"].endswith("\n</untrusted_student_code>")
+    assert "security_note" in outcome.result
     # 工具内直接复用前置上下文，没有再次请求 problem-submission
     assert stub.problem_requests == []
 
@@ -138,3 +141,28 @@ def test_run_dry_judge_rejects_missing_code():
     outcome = _execute(stub, TOOL_RUN_DRY_JUDGE, {"language": "python", "stdin": ""})
     assert outcome.ok is False
     assert stub.judge_requests == []
+
+
+def test_dry_run_enforces_max_calls_cap():
+    stub = DownstreamStub(detail=DETAIL_TLE, dry_run=DRY_RUN_AC_RESULT)
+    settings = make_settings(max_dry_run_calls=2)
+    resolver = ServiceResolver(settings)
+    judge = JudgeClient(settings, resolver, transport=stub.judge_transport())
+    executor = ToolExecutor(settings, DETAIL_TLE, judge, "rid-cap")
+
+    async def scenario():
+        try:
+            args = {"language": "python", "code": "print(1)", "stdin": ""}
+            r1 = await executor.execute(TOOL_RUN_DRY_JUDGE, args)
+            r2 = await executor.execute(TOOL_RUN_DRY_JUDGE, args)
+            r3 = await executor.execute(TOOL_RUN_DRY_JUDGE, args)
+            return r1, r2, r3
+        finally:
+            await judge.close()
+
+    r1, r2, r3 = run(scenario())
+    assert r1.ok is True
+    assert r2.ok is True
+    assert r3.ok is False
+    assert "上限" in r3.summary
+    assert len(stub.judge_requests) == 2

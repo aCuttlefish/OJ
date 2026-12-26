@@ -67,7 +67,12 @@ def test_mock_mode_runs_both_tools_and_streams_sse():
     text = tokens_text(events)
     assert "错因定位" in text
     assert "沙箱验证" in text
-    assert events[-1]["data"] == {"cached": False, "mock": True}
+    assert events[-1]["data"] == {
+        "cached": False,
+        "mock": True,
+        "mode": "fix",
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
 
     # —— 下游调用校验 ——
     assert len(stub.problem_requests) == 1, "上下文只应拉取一次（工具内不再重复请求）"
@@ -114,10 +119,14 @@ def test_mock_mode_non_stream_returns_contract_envelope():
         "cached",
         "mock",
         "degraded",
+        "mode",
+        "usage",
     }
     assert data["mock"] is True
     assert data["cached"] is False
     assert data["degraded"] is False
+    assert data["mode"] == "fix"
+    assert data["usage"] == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     assert data["suggested_code"] == ""
     assert "错因定位" in data["analysis"]
     assert [item["tool"] for item in data["tool_trace"]] == [

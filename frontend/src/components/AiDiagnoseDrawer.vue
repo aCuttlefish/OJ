@@ -1,97 +1,150 @@
 <template>
   <div class="drawer-mask" @click.self="handleClose">
     <aside class="drawer">
-      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px">
+      <div class="drawer-header">
         <div>
           <strong style="font-size:16px">AI 调试助手</strong>
           <div style="font-size:12px;color:var(--muted)">提交 #{{ submissionId }} · 智能代码分析</div>
         </div>
-        <button class="btn" @click="handleClose">关闭</button>
-      </div>
-
-      <div style="display:flex;gap:8px;margin:12px 0 8px">
-        <input
-          v-model="question"
-          class="q-input"
-          placeholder="可选提问，如：为什么超时？怎么改？"
-          @keyup.enter="runDiagnose"
-        />
-        <button class="btn btn-ai" :disabled="running" @click="runDiagnose">
-          {{ running ? '诊断中...' : '开始诊断' }}
-        </button>
-      </div>
-
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
-        <button
-          v-for="q in quickQuestions"
-          :key="q"
-          type="button"
-          class="chip-btn"
-          :disabled="running"
-          @click="askQuick(q)"
-        >
-          {{ q }}
-        </button>
-      </div>
-
-      <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px">
-        <!-- 熔断或 HTTP 错误卡片 -->
-        <div v-if="circuitMessage" class="alert-warn">
-          <strong>服务熔断 / 降级提示</strong>
-          <div>{{ circuitMessage }}</div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <div class="mode-toggle" role="tablist" aria-label="诊断模式">
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ active: mode === 'fix' }"
+              :disabled="running"
+              @click="switchMode('fix')"
+            >
+              完整修复
+            </button>
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ active: mode === 'hint' }"
+              :disabled="running"
+              @click="switchMode('hint')"
+            >
+              启发提示
+            </button>
+          </div>
+          <button type="button" class="btn header-btn" :disabled="running" @click="resetAndRun">清空重来</button>
+          <button type="button" class="btn header-btn" @click="handleClose">关闭</button>
         </div>
-        <div v-if="httpError" class="alert-error">
-          <strong>请求失败</strong>
-          <div>{{ httpError }}</div>
+      </div>
+
+      <div ref="scrollArea" class="chat-scroll">
+        <div v-if="turns.length === 0 && !running" class="empty-tip">
+          输入问题或点击下方快捷提问开始分析。
         </div>
 
-        <!-- 工具调用轨迹卡片（缓存命中时可能无此区） -->
-        <div v-if="toolSteps.length > 0" style="display:flex;flex-direction:column;gap:8px">
-          <div style="font-size:12px;font-weight:700;color:var(--muted)">分析过程</div>
-          <div v-for="(step, idx) in toolSteps" :key="idx" class="tool-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <code>{{ step.tool }}</code>
-              <span class="badge" :style="step.summary ? 'background:#dcfce7;color:#166534' : 'background:#e0f2fe;color:#075985'">
-                {{ step.summary ? '已完成' : '调用中' }}
-              </span>
+        <template v-for="turn in turns" :key="turn.id">
+          <!-- 用户追问气泡（仅显示主动输入的提问） -->
+          <div v-if="turn.role === 'user' && turn.display" class="user-bubble">
+            {{ turn.content }}
+          </div>
+
+          <!-- 助手回复卡片 -->
+          <div v-else-if="turn.role === 'assistant'" class="assistant-block">
+            <div v-if="turn.circuit" class="alert-warn">
+              <strong>服务熔断 / 降级提示</strong>
+              <div>{{ turn.circuit }}</div>
             </div>
-            <div v-if="step.args" style="font-size:12px;color:#475569;margin-top:4px;word-break:break-all">
-              参数: {{ JSON.stringify(step.args) }}
+            <div v-if="turn.error" class="alert-error">
+              <strong>请求失败</strong>
+              <div>{{ turn.error }}</div>
             </div>
-            <div v-if="step.summary" style="font-size:12px;color:#0f172a;margin-top:4px">
-              结果: {{ step.summary }}
+
+            <div v-if="turn.toolSteps.length > 0" class="tool-list">
+              <div style="font-size:12px;font-weight:700;color:var(--muted)">分析过程</div>
+              <div v-for="(step, idx) in turn.toolSteps" :key="idx" class="tool-card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <code>{{ step.tool }}</code>
+                  <span
+                    class="badge"
+                    :style="step.summary ? 'background:#dcfce7;color:#166534' : 'background:#e0f2fe;color:#075985'"
+                  >
+                    {{ step.summary ? '已完成' : '调用中' }}
+                  </span>
+                </div>
+                <div v-if="step.args" class="tool-detail">
+                  参数: {{ JSON.stringify(step.args) }}
+                </div>
+                <div v-if="step.summary" class="tool-summary">
+                  结果: {{ step.summary }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="turn.content || (!turn.done && !turn.error && !turn.circuit)" class="card assistant-card">
+              <div class="assistant-card-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span style="font-size:12px;font-weight:700;color:var(--muted)">
+                    {{ turn.mode === 'hint' ? '启发式引导' : '诊断与修复建议' }}
+                  </span>
+                  <span v-if="turn.cached" class="badge" style="background:#dbeafe;color:#1e40af">已缓存</span>
+                  <span v-if="turn.mock" class="badge" style="background:#f3e8ff;color:#6b21a8">离线模式</span>
+                </div>
+                <div v-if="turn.content" style="display:flex;gap:6px">
+                  <button type="button" class="btn action-btn" @click="copyTurn(turn)">
+                    {{ copiedId === turn.id ? '已复制' : '复制' }}
+                  </button>
+                  <button
+                    v-if="showApplyButton && turn.mode === 'fix' && getSuggestedCode(turn.content)"
+                    type="button"
+                    class="btn action-btn btn-primary"
+                    @click="applySuggestedCode(turn.content)"
+                  >
+                    应用代码到编辑器
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="turn.content" class="markdown-body" v-html="renderTurnMarkdown(turn.content)"></div>
+              <div v-else class="thinking-hint">正在分析提交并调用工具...</div>
+
+              <div v-if="turn.done" class="telemetry-footer">
+                <span>{{ turn.mode === 'hint' ? '启发提示' : '完整修复' }}</span>
+                <span v-if="turn.cached">已缓存</span>
+                <span v-if="turn.mock">离线模式</span>
+                <span v-if="turn.durationMs > 0">耗时 {{ formatDuration(turn.durationMs) }}</span>
+                <span>沙箱 {{ turn.dryRunCount }} 次</span>
+                <span v-if="turn.usage.total_tokens > 0">
+                  Token: 输入 {{ turn.usage.prompt_tokens }} / 输出 {{ turn.usage.completion_tokens }}（共 {{ turn.usage.total_tokens }}）
+                </span>
+              </div>
+            </div>
+
+            <div v-if="turn.degraded" class="alert-warn">
+              模型响应超时，已展示基础诊断分析。
             </div>
           </div>
-        </div>
+        </template>
+      </div>
 
-        <!-- 流式 Markdown 正文 -->
-        <div v-if="tokensText" class="card" style="background:#f8fafc">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:6px">
-              <span style="font-size:12px;font-weight:700;color:var(--muted)">诊断与修复建议</span>
-              <span v-if="meta.cached" class="badge" style="background:#dbeafe;color:#1e40af">已缓存</span>
-              <span v-if="meta.mock" class="badge" style="background:#f3e8ff;color:#6b21a8">离线模式</span>
-            </div>
-            <div style="display:flex;gap:6px">
-              <button type="button" class="btn action-btn" @click="copyAdvice">
-                {{ copied ? '已复制' : '复制建议' }}
-              </button>
-              <button
-                v-if="showApplyButton && extractedCode"
-                type="button"
-                class="btn action-btn btn-primary"
-                @click="applySuggestedCode"
-              >
-                应用代码到编辑器
-              </button>
-            </div>
-          </div>
-          <div class="markdown-body" v-html="renderedMarkdown"></div>
+      <div class="composer">
+        <div class="chips-row">
+          <button
+            v-for="q in quickQuestions"
+            :key="q"
+            type="button"
+            class="chip-btn"
+            :disabled="running"
+            @click="askQuick(q)"
+          >
+            {{ q }}
+          </button>
         </div>
-
-        <!-- 50302 规则降级提醒 -->
-        <div v-if="degradedBanner" class="alert-warn">
-          {{ degradedBanner }}
+        <div class="input-row">
+          <input
+            v-model="question"
+            class="q-input"
+            :placeholder="turns.length > 0 ? '继续追问，如：边界条件怎么处理？' : '可选提问，如：为什么超时？怎么改？'"
+            :disabled="running"
+            @keyup.enter="sendQuestion"
+          />
+          <button class="btn btn-ai" :disabled="running" @click="sendQuestion">
+            {{ running ? '诊断中...' : (turns.length > 0 ? '发送' : '开始诊断') }}
+          </button>
         </div>
       </div>
     </aside>
@@ -99,7 +152,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { diagnoseStream } from '../api/client'
 import { extractLastCodeBlock, renderMarkdown } from '../utils/markdown'
 
@@ -109,6 +162,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'apply-code'])
 
+const mode = ref('fix')
 const question = ref('')
 const quickQuestions = [
   '为什么报错？怎么改？',
@@ -116,20 +170,15 @@ const quickQuestions = [
   '帮我检查边界条件',
 ]
 const running = ref(false)
-const toolSteps = ref([])
-const tokensText = ref('')
-const circuitMessage = ref('')
-const httpError = ref('')
-const degradedBanner = ref('')
-const meta = ref({ cached: false, mock: false })
-const copied = ref(false)
+const turns = ref([])
+const copiedId = ref(null)
+const scrollArea = ref(null)
+
+let nextTurnId = 1
 let abortCtrl = null
 
-const renderedMarkdown = computed(() => renderMarkdown(tokensText.value))
-const extractedCode = computed(() => extractLastCodeBlock(tokensText.value))
-
 onMounted(() => {
-  runDiagnose()
+  runTurn('', { displayUser: false })
 })
 
 onUnmounted(() => {
@@ -141,78 +190,190 @@ function handleClose() {
   emit('close')
 }
 
-function askQuick(q) {
-  question.value = q
-  runDiagnose()
+function formatDuration(ms) {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
+  return `${ms}ms`
 }
 
-async function copyAdvice() {
-  if (!tokensText.value) return
+function renderTurnMarkdown(text) {
+  return renderMarkdown(text || '')
+}
+
+function getSuggestedCode(text) {
+  return extractLastCodeBlock(text || '')
+}
+
+async function scrollToBottom() {
+  await nextTick()
+  const el = scrollArea.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+function buildHistoryPayload() {
+  // 取最近 6 条已完成且有正文的对话，保持 user/assistant 交替
+  return turns.value
+    .filter((t) => t.content && (t.role === 'user' || (t.role === 'assistant' && t.done && !t.error && !t.circuit)))
+    .slice(-6)
+    .map((t) => ({ role: t.role, content: t.content }))
+}
+
+function switchMode(nextMode) {
+  if (running.value || mode.value === nextMode) return
+  mode.value = nextMode
+  resetAndRun()
+}
+
+function resetAndRun() {
+  if (running.value) return
+  turns.value = []
+  question.value = ''
+  runTurn('', { displayUser: false })
+}
+
+function askQuick(q) {
+  if (running.value) return
+  question.value = q
+  sendQuestion()
+}
+
+function sendQuestion() {
+  if (running.value) return
+  const q = question.value.trim()
+  question.value = ''
+  runTurn(q, { displayUser: Boolean(q) })
+}
+
+async function copyTurn(turn) {
+  if (!turn.content) return
   try {
-    await navigator.clipboard.writeText(tokensText.value)
-    copied.value = true
-    setTimeout(() => { copied.value = false }, 1500)
+    await navigator.clipboard.writeText(turn.content)
+    copiedId.value = turn.id
+    setTimeout(() => {
+      if (copiedId.value === turn.id) copiedId.value = null
+    }, 1500)
   } catch {
     // ignore clipboard failures
   }
 }
 
-function applySuggestedCode() {
-  if (!extractedCode.value) return
-  emit('apply-code', extractedCode.value)
+function applySuggestedCode(text) {
+  const code = getSuggestedCode(text)
+  if (!code) return
+  emit('apply-code', code)
 }
 
-async function runDiagnose() {
+async function runTurn(userQuestion, { displayUser }) {
   if (running.value) return
   if (abortCtrl) abortCtrl.abort()
   abortCtrl = new AbortController()
 
+  const history = buildHistoryPayload()
+  const currentMode = mode.value
+
+  turns.value.push({
+    id: nextTurnId++,
+    role: 'user',
+    content: userQuestion || (currentMode === 'hint' ? '请给我启发式提示' : '请诊断这次提交'),
+    display: displayUser,
+  })
+
+  const assistantTurn = {
+    id: nextTurnId++,
+    role: 'assistant',
+    mode: currentMode,
+    toolSteps: [],
+    content: '',
+    degraded: false,
+    cached: false,
+    mock: false,
+    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    durationMs: 0,
+    dryRunCount: 0,
+    error: '',
+    circuit: '',
+    done: false,
+  }
+  turns.value.push(assistantTurn)
+  const reactiveTurn = turns.value[turns.value.length - 1]
+
   running.value = true
-  toolSteps.value = []
-  tokensText.value = ''
-  circuitMessage.value = ''
-  httpError.value = ''
-  degradedBanner.value = ''
-  meta.value = { cached: false, mock: false }
+  const startedAt = performance.now()
+  await scrollToBottom()
 
   try {
     await diagnoseStream(
-      { submissionId: props.submissionId, userQuestion: question.value },
+      {
+        submissionId: props.submissionId,
+        userQuestion,
+        mode: currentMode,
+        history,
+      },
       {
         signal: abortCtrl.signal,
         onHttpError(err) {
           if (err.code === 50301 || err.status === 503) {
-            circuitMessage.value = 'AI 服务暂时不可用，核心判题功能不受影响，请稍后重试。'
+            reactiveTurn.circuit = 'AI 服务暂时不可用，核心判题功能不受影响，请稍后重试。'
           } else {
-            httpError.value = `${err.message || '诊断请求失败'} (code: ${err.code || err.status})`
+            reactiveTurn.error = `${err.message || '诊断请求失败'} (code: ${err.code || err.status})`
           }
+          reactiveTurn.done = true
+          reactiveTurn.durationMs = Math.round(performance.now() - startedAt)
+          scrollToBottom()
         },
         onEvent(eventType, data) {
           if (eventType === 'tool_call') {
-            toolSteps.value.push({ tool: data.tool, args: data.args, summary: '' })
+            reactiveTurn.toolSteps.push({ tool: data.tool, args: data.args, summary: '' })
+            if (data.tool === 'run_dry_judge') {
+              reactiveTurn.dryRunCount += 1
+            }
           } else if (eventType === 'tool_result') {
-            const pending = [...toolSteps.value].reverse().find((s) => s.tool === data.tool && !s.summary)
+            const pending = [...reactiveTurn.toolSteps]
+              .reverse()
+              .find((s) => s.tool === data.tool && !s.summary)
             if (pending) {
               pending.summary = data.summary
             } else {
-              toolSteps.value.push({ tool: data.tool, args: null, summary: data.summary })
+              reactiveTurn.toolSteps.push({ tool: data.tool, args: null, summary: data.summary })
             }
           } else if (eventType === 'token') {
-            tokensText.value += data.content || ''
+            reactiveTurn.content += data.content || ''
           } else if (eventType === 'error') {
-            degradedBanner.value = '模型响应超时，已展示基础诊断分析。'
+            reactiveTurn.degraded = true
+            reactiveTurn.done = true
+            reactiveTurn.durationMs = Math.round(performance.now() - startedAt)
           } else if (eventType === 'done') {
-            meta.value = { cached: Boolean(data.cached), mock: Boolean(data.mock) }
+            reactiveTurn.cached = Boolean(data.cached)
+            reactiveTurn.mock = Boolean(data.mock)
+            if (data.mode === 'fix' || data.mode === 'hint') {
+              reactiveTurn.mode = data.mode
+            }
+            if (data.usage && typeof data.usage === 'object') {
+              reactiveTurn.usage = {
+                prompt_tokens: Number(data.usage.prompt_tokens || 0),
+                completion_tokens: Number(data.usage.completion_tokens || 0),
+                total_tokens: Number(data.usage.total_tokens || 0),
+              }
+            }
+            reactiveTurn.done = true
+            reactiveTurn.durationMs = Math.round(performance.now() - startedAt)
           }
+          scrollToBottom()
         },
       }
     )
   } catch (err) {
     if (err.name !== 'AbortError') {
-      httpError.value = err.message || '连接中断'
+      reactiveTurn.error = err.message || '连接中断'
+      reactiveTurn.done = true
+      reactiveTurn.durationMs = Math.round(performance.now() - startedAt)
     }
   } finally {
+    if (!reactiveTurn.done && !reactiveTurn.error && !reactiveTurn.circuit) {
+      reactiveTurn.done = true
+      reactiveTurn.durationMs = Math.round(performance.now() - startedAt)
+    }
     running.value = false
+    scrollToBottom()
   }
 }
 </script>
@@ -227,14 +388,145 @@ async function runDiagnose() {
   z-index: 60;
 }
 .drawer {
-  width: 560px;
+  width: 600px;
   max-width: 96vw;
   height: 100%;
   background: var(--surface);
-  padding: 18px;
   display: flex;
   flex-direction: column;
   box-shadow: -4px 0 24px rgba(0, 0, 0, 0.12);
+}
+.drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #f1f5f9;
+}
+.mode-btn {
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.mode-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+.mode-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+.header-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.empty-tip {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 12px 0;
+}
+.user-bubble {
+  align-self: flex-end;
+  max-width: 85%;
+  background: #eff6ff;
+  color: #1e3a8a;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px 10px 2px 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.assistant-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tool-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #ffffff;
+}
+.tool-detail {
+  font-size: 12px;
+  color: #475569;
+  margin-top: 3px;
+  word-break: break-all;
+}
+.tool-summary {
+  font-size: 12px;
+  color: #0f172a;
+  margin-top: 3px;
+}
+.assistant-card {
+  background: #f8fafc;
+}
+.assistant-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.thinking-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+.telemetry-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: #64748b;
+}
+.composer {
+  border-top: 1px solid var(--border);
+  padding: 10px 18px 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chips-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.input-row {
+  display: flex;
+  gap: 8px;
 }
 .q-input {
   flex: 1;
@@ -242,12 +534,6 @@ async function runDiagnose() {
   border: 1px solid var(--border);
   border-radius: 6px;
   font-size: 14px;
-}
-.tool-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #ffffff;
 }
 .chip-btn {
   border: 1px solid var(--border);
