@@ -12,6 +12,7 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+~$*
 
 # VMware & large artifacts
 *.vmdk
