@@ -59,6 +59,19 @@ func (s *stub) CreateProblem(_ context.Context, p model.NewProblem) (int64, erro
 	return 6, s.err
 }
 
+func (s *stub) AdminProblem(_ context.Context, id int64) (model.NewProblem, error) {
+	return model.NewProblem{
+		Problem:   model.Problem{Summary: model.Summary{ID: id, Title: "Sum"}, Samples: []model.Case{{Input: "1", Output: "2"}}},
+		TestCases: []model.Case{{Input: "hidden", Output: "ok"}},
+	}, s.err
+}
+
+func (s *stub) UpdateProblem(_ context.Context, id int64, p model.NewProblem) error {
+	p.ID = id
+	s.created = p
+	return s.err
+}
+
 func (s *stub) Submit(_ context.Context, uid int64, key string, in model.Submit) (int64, error) {
 	s.userID, s.key, s.submitted = uid, key, in
 	return 42, s.err
@@ -213,6 +226,28 @@ func TestCreateProblem(t *testing.T) {
 	}
 }
 
+func TestAdminProblemAndUpdateProblem(t *testing.T) {
+	const valid = `{"title":"新标题","description":"desc","difficulty":"Medium","input_desc":"in","output_desc":"out",
+		"time_limit_ms":1500,"memory_limit_mb":128,
+		"samples":[{"input":"1","output":"2"}],"test_cases":[{"input":"h1","output":"o1"}]}`
+	s := &stub{}
+	r := router(s)
+	request(t, r, "GET", problems+"/1/admin", "", student, 403, 40301)
+	request(t, r, "PUT", problems+"/1", valid, student, 403, 40301)
+
+	got := request(t, r, "GET", problems+"/1/admin", "", admin, 200, 0)
+	if !strings.Contains(got, `"test_cases"`) || !strings.Contains(got, "hidden") {
+		t.Fatalf("admin GET missing hidden test cases: %s", got)
+	}
+	res := request(t, r, "PUT", problems+"/1", valid, admin, 200, 0)
+	if res != `{"id":1}` || s.created.ID != 1 || s.created.Title != "新标题" || s.created.MemoryLimitMB != 128 {
+		t.Fatalf("admin PUT unexpected: res=%s created=%+v", res, s.created)
+	}
+	request(t, r, "PUT", problems+"/1", strings.Replace(valid, "128", "8", 1), admin, 400, 40001)
+	s.err = model.ErrNotFound
+	request(t, r, "PUT", problems+"/99", valid, admin, 404, 40401)
+}
+
 func TestSubmit(t *testing.T) {
 	s := &stub{}
 	r := router(s)
@@ -295,7 +330,7 @@ func TestPartialResults(t *testing.T) {
 	for _, invalid := range []string{`{}`, `{"status":"ac"}`, `{"status":"PENDING"}`, `{"status":"WA","failed_case":{"case_index":0}}`} {
 		request(t, r, "PUT", statusURL, invalid, internal, 400, 40001)
 	}
-	for _, status := range []string{"JUDGING", "AC", "WA", "RE", "TLE", "SE", "CE"} {
+	for _, status := range []string{"JUDGING", "AC", "WA", "RE", "TLE", "MLE", "SE", "CE"} {
 		data := request(t, r, "PUT", statusURL, `{"status":"`+status+`"}`, internal, 200, 0)
 		if data != `{"updated":true}` || s.submissionID != 42 || s.result != (model.Result{Status: status}) {
 			t.Fatalf("partial update %s %+v", data, s.result)

@@ -91,7 +91,7 @@
 ## 4. 冻结枚举值
 
 - **判题状态 `status`**（严格全大写）：
-  `PENDING`（等待判题）、`JUDGING`（判题中）、`AC`（通过）、`WA`（答案错误）、`TLE`（超时）、`RE`（运行错误）、`CE`（编译错误）、`SE`（系统内部错误）
+  `PENDING`（等待判题）、`JUDGING`（判题中）、`AC`（通过）、`WA`（答案错误）、`TLE`（超时）、`MLE`（内存超限）、`RE`（运行错误）、`CE`（编译错误）、`SE`（系统内部错误）
 - **编程语言 `language`**（严格全小写）：
   `python`、`cpp`
 - **题目难度 `difficulty`**：
@@ -153,9 +153,13 @@
       "request_id": "..."
     }
     ```
-- **新增题目**：`POST /api/v1/problems`（需 JWT 且 `X-User-Role == "admin"`；校验 `difficulty` 须属于 `Easy`/`Medium`/`Hard`，`time_limit_ms` 缺省默认 `2000`，`memory_limit_mb` 缺省默认 `256`）
+- **新增题目**：`POST /api/v1/problems`（需 JWT 且 `X-User-Role == "admin"`；请求体上限 `8 MiB`；校验 `difficulty` 须属于 `Easy`/`Medium`/`Hard`，`time_limit_ms` 缺省默认 `2000`（范围 `1~60000`），`memory_limit_mb` 缺省默认 `256`（范围 `16~4096`））
   - Request: `{ "title": "...", "difficulty": "Easy", "description": "...", "input_desc": "...", "output_desc": "...", "samples": [...], "test_cases": [...], "time_limit_ms": 2000, "memory_limit_mb": 256 }`
   - Response (`201`): `{ "code": 0, "message": "ok", "data": { "id": 6 }, "request_id": "..." }`
+- **读取完整题目（含隐藏测试点）**：`GET /api/v1/problems/:id/admin`（需 JWT 且 `X-User-Role == "admin"`）
+  - Response (`200`): `{ "code": 0, "message": "ok", "data": { ...problem, "test_cases": [...] }, "request_id": "..." }`
+- **更新题目与测试点**：`PUT /api/v1/problems/:id`（需 JWT 且 `X-User-Role == "admin"`；请求体上限 `8 MiB`；校验规则同新增；成功后删除 `oj:problem:{id}` 并递增 `oj:problems:list:ver`）
+  - Response (`200`): `{ "code": 0, "message": "ok", "data": { "id": 6 }, "request_id": "..." }`
 - **提交代码**：`POST /api/v1/submissions`（需 JWT；支持可选请求头 `Idempotency-Key`）
   - Request:
     ```json

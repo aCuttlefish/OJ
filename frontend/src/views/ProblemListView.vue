@@ -77,6 +77,7 @@
           <th style="padding:10px 8px;width:100px">难度</th>
           <th style="padding:10px 8px;width:110px">时间限制</th>
           <th style="padding:10px 8px;width:110px">内存限制</th>
+          <th v-if="isAdmin" style="padding:10px 8px;width:72px;text-align:center">操作</th>
         </tr>
       </thead>
       <tbody>
@@ -107,6 +108,9 @@
           </td>
           <td style="padding:12px 8px">{{ p.time_limit_ms }} ms</td>
           <td style="padding:12px 8px">{{ p.memory_limit_mb }} MB</td>
+          <td v-if="isAdmin" style="padding:12px 8px;text-align:center">
+            <button type="button" class="btn btn-sm" @click="editingProblemId = p.id">编辑</button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -139,6 +143,13 @@
       v-if="showCreate"
       @close="showCreate = false"
       @created="onCreated"
+    />
+
+    <CreateProblemModal
+      v-if="editingProblemId"
+      :problem-id="editingProblemId"
+      @close="editingProblemId = null"
+      @updated="onUpdated"
     />
 
     <BatchImportModal
@@ -180,6 +191,7 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const showCreate = ref(false)
 const showBatch = ref(false)
+const editingProblemId = ref(null)
 
 let requestSeq = 0
 let debounceTimer = null
@@ -339,6 +351,13 @@ async function onCreated(id) {
   allTitles.value = []
   await load()
   showSuccess(`题目 #${id} 发布成功`)
+}
+
+async function onUpdated(id) {
+  editingProblemId.value = null
+  allTitles.value = []
+  await load()
+  showSuccess(`题目 #${id} 更新成功`)
 }
 
 async function onBatchImported({ success, failed }) {

@@ -115,12 +115,13 @@ const props = defineProps({
 const emit = defineEmits(['require-login'])
 const router = useRouter()
 
-const TERMINAL_STATES = new Set(['AC', 'WA', 'TLE', 'RE', 'CE', 'SE'])
+const TERMINAL_STATES = new Set(['AC', 'WA', 'TLE', 'MLE', 'RE', 'CE', 'SE'])
 const statuses = [
   { label: '全部', value: 'ALL' },
   { label: 'AC', value: 'AC' },
   { label: 'WA', value: 'WA' },
   { label: 'TLE', value: 'TLE' },
+  { label: 'MLE', value: 'MLE' },
   { label: 'RE', value: 'RE' },
   { label: 'CE', value: 'CE' },
 ]

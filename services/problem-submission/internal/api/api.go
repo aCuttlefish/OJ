@@ -20,7 +20,9 @@ import (
 type Service interface {
 	ListProblems(context.Context, model.ProblemFilter) (model.ProblemPage, error)
 	Problem(context.Context, int64) (model.Problem, error)
+	AdminProblem(context.Context, int64) (model.NewProblem, error)
 	CreateProblem(context.Context, model.NewProblem) (int64, error)
+	UpdateProblem(context.Context, int64, model.NewProblem) error
 	Submit(context.Context, int64, string, model.Submit) (int64, error)
 	History(ctx context.Context, userID, problemID int64, page, size int) (model.History, error)
 	Submission(context.Context, int64) (model.Submission, error)
@@ -51,7 +53,9 @@ func New(s Service, token string, maxCodeBytes int, health func(context.Context)
 	public.GET("/problems/:id", withID(h.problem))
 
 	user := public.Group("", requireUser)
+	user.GET("/problems/:id/admin", withID(h.adminProblem))
 	user.POST("/problems", h.createProblem)
+	user.PUT("/problems/:id", withID(h.updateProblem))
 	user.POST("/submissions", h.submit)
 	user.GET("/submissions", h.history)
 	user.GET("/submissions/:id", withID(h.submission))

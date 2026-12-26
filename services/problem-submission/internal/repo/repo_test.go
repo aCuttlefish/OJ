@@ -236,3 +236,42 @@ func TestPublishFailureCanOnlyChangePending(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdminProblemAndUpdateProblem(t *testing.T) {
+	s, mock := mockStore(t)
+	ctx := context.Background()
+	const cols = "id, title, difficulty, time_limit_ms, memory_limit_mb, description, input_desc, output_desc, sample_cases_json, test_cases_json"
+	mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT "+cols+" FROM problems WHERE id = $1") + "$").
+		WithArgs(5).WillReturnRows(sqlmock.NewRows(strings.Split(cols, ", ")).
+		AddRow(5, "Count Primes", "Medium", 1000, 128, "desc", "in", "out",
+			`[{"input":"10","output":"4"}]`, `[{"input":"100","output":"25"}]`))
+	got, err := s.AdminProblem(ctx, 5)
+	if err != nil || got.ID != 5 || len(got.TestCases) != 1 || got.TestCases[0].Output != "25" {
+		t.Fatalf("admin problem = %+v, err = %v", got, err)
+	}
+
+	mock.ExpectExec("UPDATE problems SET .* WHERE id = \\$10").
+		WithArgs("Count Primes", "Medium", "desc", "in", "out",
+			`[{"input":"10","output":"4"}]`, `[{"input":"100","output":"25"}]`, 1000, 128, int64(5)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := s.UpdateProblem(ctx, 5, got); err != nil {
+		t.Fatalf("update problem: %v", err)
+	}
+
+	mock.ExpectExec("UPDATE problems SET .* WHERE id = \\$10").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := s.UpdateProblem(ctx, 999, got); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("missing problem update: %v", err)
+	}
+}
+
+func TestExpireStaleMarksTimedOutSubmissionsSE(t *testing.T) {
+	s, mock := mockStore(t)
+	mock.ExpectQuery(`UPDATE submissions\s+SET status = 'SE'.*WHERE status IN \('PENDING', 'JUDGING'\) AND updated_at < \$1\s+RETURNING id`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11).AddRow(12))
+	ids, err := s.ExpireStale(context.Background(), 5*time.Minute)
+	if err != nil || len(ids) != 2 || ids[0] != 11 || ids[1] != 12 {
+		t.Fatalf("expire stale: ids=%v err=%v", ids, err)
+	}
+}

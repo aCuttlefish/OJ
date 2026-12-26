@@ -44,6 +44,14 @@
             </div>
             <div style="display:flex;align-items:center;gap:6px;position:relative">
               <button
+                v-if="isAdmin"
+                type="button"
+                class="btn btn-sm"
+                @click="showEditModal = true"
+              >
+                编辑题目
+              </button>
+              <button
                 type="button"
                 :class="['btn', 'btn-sm', inDefaultTodo && 'todo-btn-active']"
                 @click="handleToggleTodo"
@@ -396,6 +404,13 @@
       @close="diagnoseSubmissionId = null"
       @apply-code="onApplyAiCode"
     />
+
+    <CreateProblemModal
+      v-if="showEditModal && problem"
+      :problem-id="problem.id"
+      @close="showEditModal = false"
+      @updated="onProblemUpdated"
+    />
   </div>
 </template>
 
@@ -405,6 +420,7 @@ import { useRoute } from 'vue-router'
 import { fetchProblem, fetchSubmission, fetchSubmissions, submitCode } from '../api/client'
 import AiDiagnoseDrawer from '../components/AiDiagnoseDrawer.vue'
 import CodeEditor from '../components/CodeEditor.vue'
+import CreateProblemModal from '../components/CreateProblemModal.vue'
 import SubmissionDetailModal from '../components/SubmissionDetailModal.vue'
 import { deleteCustomEditorial, ensureHot100EditorialsLoaded, getEditorial, saveCustomEditorial } from '../utils/editorials'
 import { renderMarkdown } from '../utils/markdown'
@@ -461,6 +477,7 @@ const currentSubmission = ref(null)
 const history = ref([])
 const diagnoseSubmissionId = ref(null)
 const viewingSubmissionId = ref(null)
+const showEditModal = ref(false)
 const showListMenu = ref(false)
 const editorialTick = ref(0)
 const edLang = ref('cpp')
@@ -468,6 +485,7 @@ const showEdCode = ref(true)
 const editingEditorial = ref(false)
 const edForm = ref({ time: '', space: '', approach: '', cpp: '', python: '' })
 
+const isAdmin = computed(() => Boolean(props.currentUser && props.currentUser.role === 'admin'))
 const inDefaultTodo = computed(() => (problem.value ? isInDefaultTodo(problem.value.id) : false))
 
 const editorial = computed(() => {
@@ -483,7 +501,7 @@ const activeEditorialCode = computed(() => {
 
 let pollTimer = null
 let skipDraftLoadOnLangChange = false
-const TERMINAL_STATES = new Set(['AC', 'WA', 'TLE', 'RE', 'CE', 'SE'])
+const TERMINAL_STATES = new Set(['AC', 'WA', 'TLE', 'MLE', 'RE', 'CE', 'SE'])
 
 function draftKey(pid, lang) {
   return `oj_draft_${pid}_${lang}`
@@ -510,7 +528,7 @@ const resultPassPercent = computed(() => {
 const resultProgressClass = computed(() => {
   const st = currentSubmission.value?.status
   if (st === 'AC') return 'ac'
-  if (st === 'TLE') return 'warn'
+  if (st === 'TLE' || st === 'MLE') return 'warn'
   if (st === 'PENDING' || st === 'JUDGING' || !st) return 'primary'
   return 'err'
 })
@@ -707,6 +725,13 @@ async function loadProblem() {
   } catch (err) {
     loadError.value = err.message || '加载题目失败'
   }
+}
+
+async function onProblemUpdated() {
+  showEditModal.value = false
+  await loadProblem()
+  applyNotice.value = '题目已更新'
+  setTimeout(() => { applyNotice.value = '' }, 2500)
 }
 
 async function loadHistory() {

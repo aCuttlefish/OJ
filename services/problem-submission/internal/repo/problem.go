@@ -107,6 +107,62 @@ func (s *Store) Problem(ctx context.Context, id int64) (model.Problem, error) {
 	return p, err
 }
 
+func (s *Store) AdminProblem(ctx context.Context, id int64) (model.NewProblem, error) {
+	var p model.NewProblem
+	var samples, tests []byte
+	err := s.db.QueryRowContext(ctx, `SELECT `+summaryColumns+`,
+		description, input_desc, output_desc, sample_cases_json, test_cases_json FROM problems WHERE id = $1`, id).
+		Scan(&p.ID, &p.Title, &p.Difficulty, &p.TimeLimitMS, &p.MemoryLimitMB,
+			&p.Description, &p.InputDesc, &p.OutputDesc, &samples, &tests)
+	if err != nil {
+		return p, lookupError(err)
+	}
+	if err := json.Unmarshal(samples, &p.Samples); err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(tests, &p.TestCases); err != nil {
+		return p, err
+	}
+	if p.Samples == nil {
+		p.Samples = []model.Case{}
+	}
+	if p.TestCases == nil {
+		p.TestCases = []model.Case{}
+	}
+	return p, nil
+}
+
+func (s *Store) UpdateProblem(ctx context.Context, id int64, in model.NewProblem) error {
+	if in.Samples == nil {
+		in.Samples = []model.Case{}
+	}
+	samples, err := json.Marshal(in.Samples)
+	if err != nil {
+		return err
+	}
+	tests, err := json.Marshal(in.TestCases)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE problems SET
+		title = $1, difficulty = $2, description = $3, input_desc = $4, output_desc = $5,
+		sample_cases_json = $6, test_cases_json = $7, time_limit_ms = $8, memory_limit_mb = $9
+		WHERE id = $10`,
+		in.Title, in.Difficulty, in.Description, in.InputDesc, in.OutputDesc,
+		string(samples), string(tests), in.TimeLimitMS, in.MemoryLimitMB, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return model.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) CreateProblem(ctx context.Context, in model.NewProblem) (int64, error) {
 	if in.Samples == nil {
 		in.Samples = []model.Case{}

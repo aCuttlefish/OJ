@@ -70,7 +70,7 @@ func (h handler) update(c *gin.Context, id int64) {
 	switch result.Status {
 	case "JUDGING":
 		result = model.Result{Status: "JUDGING"}
-	case "WA", "TLE", "RE":
+	case "WA", "TLE", "MLE", "RE":
 		if fc := result.FailedCase; fc != nil {
 			if fc.CaseIndex < 1 {
 				fail(c, http.StatusBadRequest)

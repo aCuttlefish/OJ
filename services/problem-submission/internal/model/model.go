@@ -93,7 +93,7 @@ type Result struct {
 
 func Terminal(status string) bool {
 	switch status {
-	case "AC", "WA", "TLE", "RE", "CE", "SE":
+	case "AC", "WA", "TLE", "MLE", "RE", "CE", "SE":
 		return true
 	}
 	return false

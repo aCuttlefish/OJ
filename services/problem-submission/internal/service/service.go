@@ -20,10 +20,13 @@ import (
 type Repository interface {
 	ListProblems(context.Context, model.ProblemFilter) (model.ProblemPage, error)
 	Problem(context.Context, int64) (model.Problem, error)
+	AdminProblem(context.Context, int64) (model.NewProblem, error)
 	CreateProblem(context.Context, model.NewProblem) (int64, error)
+	UpdateProblem(context.Context, int64, model.NewProblem) error
 	TestCases(context.Context, int64) (model.TestCases, error)
 	InsertSubmission(context.Context, int64, model.Submit) (model.Task, error)
 	PublishFailed(context.Context, int64) error
+	ExpireStale(context.Context, time.Duration) ([]int64, error)
 	History(context.Context, int64, int64, int, int) (model.History, error)
 	Submission(context.Context, int64) (model.Submission, error)
 	Detail(context.Context, int64) (model.Detail, error)
@@ -201,6 +204,50 @@ func (s *Service) CreateProblem(ctx context.Context, in model.NewProblem) (int64
 		_ = s.redis.Del(ctx, fmt.Sprintf("oj:problem:%d", id)).Err()
 	}
 	return id, err
+}
+
+func (s *Service) AdminProblem(ctx context.Context, id int64) (model.NewProblem, error) {
+	return s.Repository.AdminProblem(ctx, id)
+}
+
+func (s *Service) UpdateProblem(ctx context.Context, id int64, in model.NewProblem) error {
+	if err := s.Repository.UpdateProblem(ctx, id, in); err != nil {
+		return err
+	}
+	_ = s.redis.Del(ctx, fmt.Sprintf("oj:problem:%d", id)).Err()
+	_ = s.redis.Incr(ctx, listVerKey).Err()
+	return nil
+}
+
+func (s *Service) ExpireStale(ctx context.Context, olderThan time.Duration) (int, error) {
+	ids, err := s.Repository.ExpireStale(ctx, olderThan)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		_ = s.redis.Del(ctx, fmt.Sprintf("oj:submission:%d", id)).Err()
+	}
+	return len(ids), nil
+}
+
+func (s *Service) RunStaleSweeper(ctx context.Context, interval, olderThan time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			count, err := s.ExpireStale(sweepCtx, olderThan)
+			cancel()
+			if err != nil {
+				slog.Warn("stale submission sweep failed", "error", err)
+			} else if count > 0 {
+				slog.Warn("expired stale submissions to SE", "count", count, "older_than", olderThan.String())
+			}
+		}
+	}
 }
 
 func (s *Service) Submission(ctx context.Context, id int64) (model.Submission, error) {

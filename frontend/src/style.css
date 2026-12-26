@@ -114,6 +114,7 @@ a {
 .status-AC { background: var(--ac); }
 .status-WA, .status-RE, .status-SE { background: var(--wa); }
 .status-TLE { background: var(--tle); }
+.status-MLE { background: #ea580c; }
 .status-CE { background: var(--ce); }
 .status-PENDING, .status-JUDGING { background: #475569; }
 

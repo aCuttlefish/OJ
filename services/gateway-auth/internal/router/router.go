@@ -58,7 +58,9 @@ func New(deps Dependencies) *gin.Engine {
 		{
 			problems.GET("", problemProxy.Handle)
 			problems.GET("/:id", problemProxy.Handle)
+			problems.GET("/:id/admin", problemProxy.Handle)
 			problems.POST("", problemProxy.Handle)
+			problems.PUT("/:id", problemProxy.Handle)
 		}
 
 		submissions := v1.Group("/submissions")

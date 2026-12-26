@@ -28,6 +28,7 @@ from typing import Any, Iterable, Optional
 from ..config import (
     STATUS_AC,
     STATUS_CE,
+    STATUS_MLE,
     STATUS_RE,
     STATUS_SE,
     STATUS_TLE,
@@ -43,7 +44,13 @@ logger = logging.getLogger("judge_worker.sandbox")
 READ_LIMIT_BYTES = 65536          # 捕获 stdout/stderr 的最大读取量（64KB）
 ERROR_LIMIT_BYTES = 1024          # 回写/返回报错信息的截断上限（1KB）
 FSIZE_LIMIT_BYTES = 1048576       # 单文件输出上限（1MB，防爆盘）
-PYTHON_MEMORY_FLOOR_MB = 256      # Python 虚拟内存兜底（解释器自身 VA + 库）
+COMPILE_AS_LIMIT_BYTES = 448 * 1024 * 1024   # 编译期虚拟内存上限（448MB < 容器 512m）
+COMPILE_FSIZE_LIMIT_BYTES = 16 * 1024 * 1024 # 编译期产物上限（16MB）
+PYTHON_VA_FLOOR_MB = 192          # Python 解释器虚拟内存兜底
+PYTHON_VA_EXTRA_MB = 64           # Python 运行时额外 VA 余量
+CPP_VA_FLOOR_MB = 64              # C++ 动态库虚拟内存兜底
+CPP_VA_EXTRA_MB = 32              # C++ 运行时额外 VA 余量
+SANDBOX_MAX_AS_MB = 448           # 单容器 512MB 下的虚拟内存保护顶
 SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin"
 WALL_CLOCK_GRACE_SECONDS = 0.2    # wall-clock 超时 = time_limit + 0.2s
 POLL_INTERVAL_SECONDS = 0.002     # os.wait4(WNOHANG) 轮询间隔
@@ -64,7 +71,11 @@ class JudgeResult:
 
     def to_status_payload(self) -> dict:
         """转换为 problem-submission ``PUT /internal/v1/submissions/:id/status`` 请求体。"""
-        failed = self.failed_case if self.status in {STATUS_WA, STATUS_TLE, STATUS_RE} else None
+        failed = (
+            self.failed_case
+            if self.status in {STATUS_WA, STATUS_TLE, STATUS_MLE, STATUS_RE}
+            else None
+        )
         return {
             "status": self.status,
             "time_ms": int(self.time_ms),
@@ -104,13 +115,34 @@ class _CompileResult:
 
 @dataclass
 class _RunOutcome:
-    kind: str  # OK | TLE | RE | SE
+    kind: str  # OK | TLE | MLE | RE | SE
     exit_code: int = 0
     term_signal: int = 0
     stdout: str = ""
     stderr: str = ""
     time_ms: int = 0
     memory_kb: int = 0
+
+
+def _looks_like_mle(
+    exit_code: int,
+    term_signal: int,
+    stderr: str,
+    memory_kb: int,
+    memory_limit_kb: int,
+) -> bool:
+    if memory_limit_kb > 0 and memory_kb > memory_limit_kb:
+        return True
+    if exit_code != 0:
+        err_lower = (stderr or "").lower()
+        if (
+            "MemoryError" in (stderr or "")
+            or "std::bad_alloc" in (stderr or "")
+            or "cannot allocate memory" in err_lower
+            or term_signal == signal.SIGKILL
+        ):
+            return True
+    return False
 
 
 def _read_limited(path: str, limit: int) -> str:
@@ -193,7 +225,7 @@ class Sandbox:
             handle.write(text)
 
     def _compile(self, language: str, workdir: str, code: str) -> _CompileResult:
-        """编译期：C++ 用 g++（不套用户级 RLIMIT_AS）；Python 做语法检查（语法错误判 CE）。"""
+        """编译期：C++ 用 g++、Python 做语法检查，并统一用 prlimit 防编译炸弹。"""
         env = self._clean_env(workdir)
         if language == "python":
             self._write_text(os.path.join(workdir, "main.py"), code)
@@ -204,7 +236,16 @@ class Sandbox:
         else:
             return _CompileResult(False, f"不支持的语言：{language}")
 
-        rc, out, err = self._run_compile_process(argv, workdir, env)
+        compile_cpu = max(1, math.ceil(self.settings.compile_timeout_seconds)) + 1
+        wrapped_argv = [
+            "prlimit",
+            f"--cpu={compile_cpu}",
+            f"--as={COMPILE_AS_LIMIT_BYTES}",
+            f"--fsize={COMPILE_FSIZE_LIMIT_BYTES}",
+            "--",
+            *argv,
+        ]
+        rc, out, err = self._run_compile_process(wrapped_argv, workdir, env)
         if rc is None:
             message = f"编译超时（超过 {self.settings.compile_timeout_seconds:g} 秒）"
             return _CompileResult(False, truncate_bytes(message, ERROR_LIMIT_BYTES))
@@ -258,7 +299,14 @@ class Sandbox:
         env = self._clean_env(workdir)
         # RLIMIT_CPU 必须 ceil(ms/1000)+1，防止 1000ms 题设成 1 秒导致内核提前发 SIGXCPU 误判 RE
         cpu_seconds = math.ceil(time_limit_ms / 1000.0) + 1
-        as_bytes = max(memory_limit_mb, PYTHON_MEMORY_FLOOR_MB) * 1024 * 1024
+        if language == "python":
+            as_mb = max(memory_limit_mb + PYTHON_VA_EXTRA_MB, PYTHON_VA_FLOOR_MB)
+        else:
+            as_mb = max(memory_limit_mb + CPP_VA_EXTRA_MB, CPP_VA_FLOOR_MB)
+        if memory_limit_mb <= SANDBOX_MAX_AS_MB:
+            as_mb = min(as_mb, SANDBOX_MAX_AS_MB)
+        as_bytes = as_mb * 1024 * 1024
+        memory_limit_kb = memory_limit_mb * 1024
 
         if language == "python":
             inner = ["python3", "-I", "main.py"]
@@ -342,6 +390,8 @@ class Sandbox:
         if term_signal == signal.SIGXCPU:
             # 多线程等场景下 CPU 时间先于 wall-clock 触顶，同样属于超时
             return _RunOutcome("TLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
+        if _looks_like_mle(exit_code, term_signal, stderr, memory_kb, memory_limit_kb):
+            return _RunOutcome("MLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
         if exit_code != 0:
             return _RunOutcome("RE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
         return _RunOutcome("OK", exit_code, 0, stdout, stderr, elapsed_ms, memory_kb)
@@ -406,6 +456,13 @@ class Sandbox:
                         truncate_bytes(message, ERROR_LIMIT_BYTES),
                         build_failed_case(index, input_text, expected, outcome.stdout),
                     )
+                if outcome.kind == "MLE":
+                    message = f"Memory limit exceeded: 超过内存限制 {memory_mb_limit} MB"
+                    return JudgeResult(
+                        STATUS_MLE, passed, total, max_time, max_mem,
+                        truncate_bytes(message, ERROR_LIMIT_BYTES),
+                        build_failed_case(index, input_text, expected, outcome.stdout),
+                    )
                 if outcome.kind == "RE":
                     message = outcome.stderr.strip() or self._describe_re(outcome)
                     return JudgeResult(
@@ -461,6 +518,11 @@ class Sandbox:
                 message = f"Time limit exceeded: 超过时间限制 {time_ms_limit} ms"
                 return DryRunResult(
                     STATUS_TLE, outcome.stdout, message, outcome.time_ms, outcome.memory_kb
+                )
+            if outcome.kind == "MLE":
+                message = f"Memory limit exceeded: 超过内存限制 {memory_mb_limit} MB"
+                return DryRunResult(
+                    STATUS_MLE, outcome.stdout, message, outcome.time_ms, outcome.memory_kb
                 )
             if outcome.kind == "RE":
                 message = stderr.strip() or self._describe_re(outcome)

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,30 +16,57 @@ import (
 	"oj-microservices/gateway-auth/internal/response"
 )
 
-// RateLimiter checks per-user per-route limits in a 60s window.
+const rateLimitWindow = 60 * time.Second
+
+// Atomic Redis Lua sliding-window limiter using a sorted set (no INCR/EXPIRE leak,
+// no fixed-window 2x boundary burst).
+var slidingWindowScript = redis.NewScript(`
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call("ZREMRANGEBYSCORE", key, "-inf", now - window)
+local count = redis.call("ZCARD", key)
+if count >= limit then
+	return 0
+end
+redis.call("ZADD", key, now, member)
+redis.call("PEXPIRE", key, window)
+return 1
+`)
+
+// RateLimiter checks per-user per-route limits in a 60s sliding window.
 type RateLimiter interface {
 	Allow(ctx context.Context, userID int64, routeKey string, limit int) (bool, error)
 }
 
-// RedisRateLimiter implements a 60s fixed counting window in Redis with in-memory fallback.
+// RedisRateLimiter implements a 60s sliding window in Redis (atomic Lua ZSET) with
+// an in-memory sliding-window fallback when Redis is unavailable.
 type RedisRateLimiter struct {
-	rdb *redis.Client
+	rdb     *redis.Client
+	nowFunc func() time.Time
+	seq     atomic.Uint64
 
 	mu       sync.Mutex
-	fallback map[string]memWindow
-}
-
-type memWindow struct {
-	count   int
-	resetAt time.Time
+	fallback map[string][]time.Time
 }
 
 // NewRedisRateLimiter creates a Redis-backed limiter (rdb may be nil in pure unit tests).
 func NewRedisRateLimiter(rdb *redis.Client) *RedisRateLimiter {
 	return &RedisRateLimiter{
 		rdb:      rdb,
-		fallback: make(map[string]memWindow),
+		nowFunc:  time.Now,
+		fallback: make(map[string][]time.Time),
 	}
+}
+
+func (l *RedisRateLimiter) now() time.Time {
+	if l.nowFunc != nil {
+		return l.nowFunc()
+	}
+	return time.Now()
 }
 
 func (l *RedisRateLimiter) Allow(ctx context.Context, userID int64, routeKey string, limit int) (bool, error) {
@@ -45,34 +74,40 @@ func (l *RedisRateLimiter) Allow(ctx context.Context, userID int64, routeKey str
 		return true, nil
 	}
 	key := fmt.Sprintf("oj:ratelimit:%d:%s", userID, routeKey)
+	now := l.now()
 
 	if l.rdb != nil {
-		count, err := l.rdb.Incr(ctx, key).Result()
+		nowMs := now.UnixMilli()
+		member := strconv.FormatInt(nowMs, 10) + "-" + strconv.FormatUint(l.seq.Add(1), 10)
+		res, err := slidingWindowScript.Run(ctx, l.rdb, []string{key}, nowMs, rateLimitWindow.Milliseconds(), limit, member).Int64()
 		if err == nil {
-			if count == 1 {
-				_ = l.rdb.Expire(ctx, key, 60*time.Second).Err()
-			}
-			return count <= int64(limit), nil
+			return res == 1, nil
 		}
 		log.Printf("[ratelimit] redis fallback triggered for %s: %v", key, err)
 	}
 
-	return l.allowMemory(key, limit), nil
+	return l.allowMemory(key, limit, now), nil
 }
 
-func (l *RedisRateLimiter) allowMemory(key string, limit int) bool {
+func (l *RedisRateLimiter) allowMemory(key string, limit int, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	now := time.Now()
-	w, ok := l.fallback[key]
-	if !ok || now.After(w.resetAt) {
-		l.fallback[key] = memWindow{count: 1, resetAt: now.Add(60 * time.Second)}
-		return true
+	cutoff := now.Add(-rateLimitWindow)
+	entries := l.fallback[key]
+	keep := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			keep = append(keep, ts)
+		}
 	}
-	w.count++
-	l.fallback[key] = w
-	return w.count <= limit
+	if len(keep) >= limit {
+		l.fallback[key] = keep
+		return false
+	}
+	keep = append(keep, now)
+	l.fallback[key] = keep
+	return true
 }
 
 // RateLimit enforces per-user rate limits on POST /submissions and POST /ai/diagnose.

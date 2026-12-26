@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"oj-microservices/problem-submission/internal/model"
 )
@@ -159,4 +160,27 @@ func (s *Store) Update(ctx context.Context, id int64, result model.Result) (bool
 	var exists int
 	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM submissions WHERE id = $1`, id).Scan(&exists)
 	return false, lookupError(err)
+}
+
+// ExpireStale marks long-running PENDING/JUDGING submissions as SE so dropped
+// broker messages or crashed workers never leave users polling forever.
+func (s *Store) ExpireStale(ctx context.Context, olderThan time.Duration) ([]int64, error) {
+	cutoff := time.Now().UTC().Add(-olderThan)
+	rows, err := s.db.QueryContext(ctx, `UPDATE submissions
+		SET status = 'SE', error_output = '判题任务超时未完成，系统已自动终止', updated_at = CURRENT_TIMESTAMP
+		WHERE status IN ('PENDING', 'JUDGING') AND updated_at < $1
+		RETURNING id`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

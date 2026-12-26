@@ -3,15 +3,21 @@
     <div class="card modal-box">
       <div class="modal-head">
         <div>
-          <strong style="font-size:17px">新建题目</strong>
-          <div style="font-size:12px;color:var(--muted)">填写题面信息并导入测试数据</div>
+          <strong style="font-size:17px">{{ isEdit ? `编辑题目 #${problemId}` : '新建题目' }}</strong>
+          <div style="font-size:12px;color:var(--muted)">
+            {{ isEdit ? '修改题面、时空限制与评测测试点' : '填写题面信息并导入测试数据' }}
+          </div>
         </div>
         <div style="display:flex;gap:8px">
           <button type="button" class="btn btn-sm" @click="$emit('close')">关闭</button>
         </div>
       </div>
 
-      <form @submit.prevent="submit" class="form-grid">
+      <div v-if="loadingProblem" style="padding:28px 0;text-align:center;color:var(--muted)">
+        正在加载题目详情与测试点...
+      </div>
+
+      <form v-else @submit.prevent="submit" class="form-grid">
         <label class="field">
           <span class="label">题目标题 *</span>
           <input v-model="form.title" required maxlength="128" class="input" placeholder="如：Reverse String（反转字符串）" />
@@ -182,7 +188,7 @@
         <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid var(--border)">
           <button type="button" class="btn" @click="$emit('close')">取消</button>
           <button type="submit" class="btn btn-primary" :disabled="submitting">
-            {{ submitting ? '发布中...' : '确认发布' }}
+            {{ submitting ? (isEdit ? '保存中...' : '发布中...') : (isEdit ? '保存修改' : '确认发布') }}
           </button>
         </div>
       </form>
@@ -191,15 +197,21 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
-import { createProblem } from '../api/client'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { createProblem, fetchAdminProblem, updateProblem } from '../api/client'
 import {
   normalizeNewlines,
   parseLooseTestFiles,
   parseTestDataZip,
 } from '../utils/testdataParser'
 
-const emit = defineEmits(['close', 'created'])
+const props = defineProps({
+  problemId: { type: Number, default: null },
+})
+const emit = defineEmits(['close', 'created', 'updated'])
+
+const isEdit = computed(() => Boolean(props.problemId))
+const loadingProblem = ref(false)
 
 let uidSeed = 1
 const makeUid = () => `tc-${uidSeed++}`
@@ -389,14 +401,46 @@ async function submit() {
         output: normalizeNewlines(tc.output),
       })),
     }
-    const res = await createProblem(payload)
-    emit('created', res.id)
+    if (isEdit.value) {
+      await updateProblem(props.problemId, payload)
+      emit('updated', props.problemId)
+    } else {
+      const res = await createProblem(payload)
+      emit('created', res.id)
+    }
   } catch (err) {
-    errorMsg.value = err.message || '发布题目失败'
+    errorMsg.value = err.message || (isEdit.value ? '保存题目失败' : '发布题目失败')
   } finally {
     submitting.value = false
   }
 }
+
+onMounted(async () => {
+  if (!isEdit.value) return
+  loadingProblem.value = true
+  errorMsg.value = ''
+  try {
+    const p = await fetchAdminProblem(props.problemId)
+    form.title = p.title || ''
+    form.difficulty = p.difficulty || 'Easy'
+    form.time_limit_ms = p.time_limit_ms || 2000
+    form.memory_limit_mb = p.memory_limit_mb || 256
+    form.description = p.description || ''
+    form.input_desc = p.input_desc || ''
+    form.output_desc = p.output_desc || ''
+    samples.value = (p.samples || []).map((s) => ({ input: s.input ?? '', output: s.output ?? '' }))
+    testCases.value = (p.test_cases || []).map((tc, i) => ({
+      uid: makeUid(),
+      name: `case_${i + 1}`,
+      input: tc.input ?? '',
+      output: tc.output ?? '',
+    }))
+  } catch (err) {
+    errorMsg.value = err.message || '加载题目信息失败'
+  } finally {
+    loadingProblem.value = false
+  }
+})
 </script>
 
 <style scoped>

@@ -444,3 +444,49 @@ func TestHealthAndMetrics(t *testing.T) {
 		t.Fatalf("metrics missing expected series: code=%d", w.Code)
 	}
 }
+
+func TestAdminProblemRoutesRequireJWTAndInjectIdentity(t *testing.T) {
+	var seenMethod, seenPath, seenUID, seenRole string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMethod = r.Method
+		seenPath = r.URL.Path
+		seenUID = r.Header.Get("X-User-Id")
+		seenRole = r.Header.Get("X-User-Role")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"id":1},"request_id":"req"}`))
+	}))
+	defer upstream.Close()
+
+	h, jwtMgr, _ := setupTestRouter(t, upstream.URL, "", newMemUserRepo(), &stubRedisPinger{})
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/problems/1/admin"},
+		{http.MethodPut, "/api/v1/problems/1"},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s without JWT: got %d, want 401", tc.method, tc.path, w.Code)
+		}
+	}
+
+	adminToken, err := jwtMgr.Generate(1, "admin", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/problems/1/admin"},
+		{http.MethodPut, "/api/v1/problems/1"},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.Header.Set("X-User-Role", "spoofed")
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || seenMethod != tc.method || seenPath != tc.path || seenUID != "1" || seenRole != "admin" {
+			t.Fatalf("%s %s with JWT: code=%d method=%s path=%s uid=%s role=%s",
+				tc.method, tc.path, w.Code, seenMethod, seenPath, seenUID, seenRole)
+		}
+	}
+}

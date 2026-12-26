@@ -93,6 +93,7 @@ func run() error {
 	start(func() { publisher.Run(workers) })
 	start(func() { warmup(workers, "opengauss", db.PingContext) })
 	start(func() { warmup(workers, "redis", pingRedis) })
+	start(func() { store.RunStaleSweeper(workers, time.Minute, 5*time.Minute) })
 	if cfg.Mode == "nacos" {
 		start(func() { discovery.Run(signals, cfg.Discovery) })
 	}

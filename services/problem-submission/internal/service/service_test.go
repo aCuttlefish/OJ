@@ -54,6 +54,19 @@ func (r *fakeRepository) CreateProblem(context.Context, model.NewProblem) (int64
 	return 6, nil
 }
 
+func (r *fakeRepository) AdminProblem(context.Context, int64) (model.NewProblem, error) {
+	return model.NewProblem{Problem: r.problem}, nil
+}
+
+func (r *fakeRepository) UpdateProblem(_ context.Context, _ int64, in model.NewProblem) error {
+	r.problem = in.Problem
+	return nil
+}
+
+func (r *fakeRepository) ExpireStale(context.Context, time.Duration) ([]int64, error) {
+	return []int64{7}, nil
+}
+
 func (r *fakeRepository) Submission(context.Context, int64) (model.Submission, error) {
 	r.submissionCalls.Add(1)
 	return r.submission, nil
@@ -315,6 +328,40 @@ func TestKeywordSearchBypassesRedisCache(t *testing.T) {
 	}
 	if keys := server.Keys(); len(keys) != 0 {
 		t.Fatalf("keyword search polluted Redis cache: %v", keys)
+	}
+}
+
+func TestUpdateProblemInvalidatesDetailAndListVersion(t *testing.T) {
+	svc, repo, _, server := newTestService(t, true)
+	ctx := context.Background()
+	checkReads(t, svc, "A+B", repo.submission)
+	if !server.Exists("oj:problem:1") {
+		t.Fatal("expected oj:problem:1 cached")
+	}
+	in := model.NewProblem{Problem: model.Problem{Summary: model.Summary{ID: 1, Title: "A+B v2"}}}
+	if err := svc.UpdateProblem(ctx, 1, in); err != nil {
+		t.Fatal(err)
+	}
+	if server.Exists("oj:problem:1") {
+		t.Fatal("expected oj:problem:1 deleted on update")
+	}
+	if ver, err := server.Get(listVerKey); err != nil || ver != "1" {
+		t.Fatalf("list version = %q, err = %v", ver, err)
+	}
+	p, err := svc.Problem(ctx, 1)
+	if err != nil || p.Title != "A+B v2" {
+		t.Fatalf("refreshed problem = %+v, err = %v", p, err)
+	}
+}
+
+func TestExpireStaleClearsAffectedCacheKeys(t *testing.T) {
+	svc, _, _, server := newTestService(t, true)
+	if err := server.Set("oj:submission:7", "stale"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := svc.ExpireStale(context.Background(), 5*time.Minute)
+	if err != nil || n != 1 || server.Exists("oj:submission:7") {
+		t.Fatalf("expire stale: n=%d err=%v keys=%v", n, err, server.Keys())
 	}
 }
 

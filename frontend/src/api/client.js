@@ -114,9 +114,20 @@ export async function fetchProblem(id) {
   return request(`/problems/${id}`)
 }
 
+export async function fetchAdminProblem(id) {
+  return request(`/problems/${id}/admin`)
+}
+
 export async function createProblem(payload) {
   return request('/problems', {
     method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateProblem(id, payload) {
+  return request(`/problems/${id}`, {
+    method: 'PUT',
     body: JSON.stringify(payload),
   })
 }

@@ -14,6 +14,7 @@ from conftest import make_settings
 from app.config import (
     STATUS_AC,
     STATUS_CE,
+    STATUS_MLE,
     STATUS_RE,
     STATUS_TLE,
     STATUS_WA,
@@ -99,12 +100,46 @@ def test_python_re_zero_division():
     assert len(result.error_output.encode("utf-8")) <= 1024
 
 
-def test_python_memory_limit_exceeded_is_re():
+def test_python_memory_limit_exceeded_is_mle():
     code = "a = [1] * (10**9)\nprint(len(a))\n"
     result = make_sandbox().evaluate("python", code, [{"input": "", "output": "0\n"}])
-    assert result.status == STATUS_RE
+    assert result.status == STATUS_MLE
     assert result.failed_case is not None
-    assert "MemoryError" in result.error_output
+    assert "内存限制" in result.error_output or "Memory" in result.error_output
+
+
+def test_python_rss_exceeding_64mb_limit_is_mle():
+    code = "b = bytearray(80 * 1024 * 1024)\nb[0] = 1\nprint(len(b))\n"
+    result = make_sandbox().evaluate(
+        "python", code, [{"input": "", "output": f"{80 * 1024 * 1024}\n"}], memory_limit_mb=64
+    )
+    assert result.status == STATUS_MLE
+    assert result.failed_case is not None
+    assert result.memory_kb > 64 * 1024
+
+
+def test_cpp_128mb_memory_limit_exceeded_is_mle():
+    code = (
+        "#include <vector>\n"
+        "#include <iostream>\n"
+        "int main(){std::vector<char> v(160 * 1024 * 1024, 1);std::cout<<int(v[0])<<\"\\n\";return 0;}\n"
+    )
+    result = make_sandbox().evaluate(
+        "cpp", code, [{"input": "", "output": "1\n"}], memory_limit_mb=128
+    )
+    assert result.status == STATUS_MLE
+    assert result.failed_case is not None
+
+
+def test_cpp_stl_compiles_under_compile_prlimit():
+    code = (
+        "#include <algorithm>\n"
+        "#include <iostream>\n"
+        "#include <vector>\n"
+        "int main(){std::vector<int> a={3,1,2};std::sort(a.begin(),a.end());std::cout<<a[0]<<\" \"<<a[2]<<\"\\n\";return 0;}\n"
+    )
+    result = make_sandbox().evaluate("cpp", code, [{"input": "", "output": "1 3\n"}])
+    assert result.status == STATUS_AC
 
 
 def test_python_syntax_error_is_ce():
