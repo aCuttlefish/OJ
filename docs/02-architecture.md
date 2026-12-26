@@ -11,7 +11,7 @@
 1. **为什么必须拆分微服务，而不是单体架构？**
    - **故障与资源隔离**：在线判题需要执行不可信的代码编译与运行，必须把高危、CPU 密集型的 `judge-worker` 与面向用户的 Web API 隔离部署，防止死循环或内存溢出拖垮核心业务。
    - **独立横向扩缩容**：Web 浏览压力大时扩容 `problem-submission`，大量代码集中提交时单独扩容 `judge-worker`（在华为云部署时甚至直接部署在独立的 ECS-2 计算节点上）。
-   - **异构语言协作**：网关与题库业务使用 **Go（Gin）**，兼顾高并发处理与极低容器内存占用（单镜像约 20~30MB，非常适合 VMware 虚拟机演示）；判题沙箱与 AI Agent 使用 **Python（FastAPI）**，直接复用系统级进程控制与大模型 Tool Calling 生态。
+   - **异构语言协作**：网关与题库业务使用 **Go（Gin）**，兼顾高并发处理与极低容器内存占用（华为云实测镜像体积 `39.5 MB` / `45.2 MB`，非常适合 VMware 虚拟机演示）；判题沙箱与 AI Agent 使用 **Python（FastAPI）**，直接复用系统级进程控制与大模型 Tool Calling 生态。
 
 2. **关键技术栈清单**
    - **API 网关与服务治理**：Go 1.22、Gin、`httputil.ReverseProxy`、`sony/gobreaker`（熔断器）、Nacos SDK
@@ -44,7 +44,7 @@ flowchart TB
     GW -->|"users表注册登录认证"| OG[("OpenGauss 5.0 (:5432)")]
     PS -->|"题目与提交SQL读写"| OG
     PS -->|"热点缓存/幂等键"| RD[("Redis 7 (:6379)")]
-    GW -->|"限流计数(60s窗口)"| RD
+    GW -->|"Lua ZSET 滑动窗口限流(60s)"| RD
     AI -->|"诊断结果缓存"| RD
 
     PS -->|"Publish judge.task"| MQ[["RabbitMQ 3.13 (:5672)<br/>oj.judge.exchange -> oj.judge.queue"]]
@@ -79,7 +79,7 @@ sequenceDiagram
     participant J as judge-worker (Python)
 
     U->>G: POST /api/v1/submissions (JWT + Idempotency-Key)
-    G->>G: 校验JWT + 60s计数窗口限流 + 注入 X-User-Id
+    G->>G: 校验JWT + Redis Lua 滑动窗口限流 + 注入 X-User-Id
     G->>P: 转发请求
     P->>R: SETNX oj:idem:{user_id}:{key} (TTL 30s)
     alt 重复提交
@@ -96,9 +96,10 @@ sequenceDiagram
     J->>P: PUT /internal/v1/submissions/{id}/status (JUDGING)
     J->>P: GET /internal/v1/problems/{pid}/testcases
     J->>J: 临时目录编译(C++) & 受限子进程逐个执行用例
-    J->>P: PUT /internal/v1/submissions/{id}/status (AC/WA/TLE/RE/CE)
+    J->>P: PUT /internal/v1/submissions/{id}/status (AC/WA/TLE/MLE/RE/CE)
     P->>D: UPDATE submissions 终态与耗时
-    P->>R: 缓存终态 oj:submission:{id} (TTL 120s)
+    P->>R: 删除/更新终态缓存 oj:submission:{id} (TTL 120s)
+    Note over P,D: 后台每分钟扫描超 5 分钟仍滞留于 PENDING/JUDGING 的任务并置为 SE
     J->>Q: BasicAck 确认消息消费完成
 
     loop 前端轮询 (每 1s)
@@ -155,14 +156,14 @@ flowchart LR
     Internet["公网用户 / 评委老师"] -->|"EIP 按流量计费 (:80)"| ECS1
 
     subgraph VPC["华为云 VPC 内网 (192.168.0.0/24)"]
-        subgraph ECS1["ECS-1 核心节点 (4C 8G)<br/>FRONTEND_PORT=80, ECS1_REGISTER_IP=ECS1内网IP"]
+        subgraph ECS1["ECS-1 核心节点 (ecs-23cd-0001 · 4C 8G)<br/>FRONTEND_PORT=80, ECS1_REGISTER_IP=192.168.11.39"]
             FE["frontend (:80->80) + gateway-auth (:8080)"]
             Core["problem-submission (:8081) + ai-agent (:8082)"]
             Infra["OpenGauss + Redis + RabbitMQ + Nacos"]
             Obs["Prometheus (cloud配置) + Grafana"]
         end
 
-        subgraph ECS2["ECS-2 独立判题计算节点 (2C 4G)<br/>REGISTER_IP=ECS2内网IP"]
+        subgraph ECS2["ECS-2 独立判题计算节点 (ecs-23cd-0002 · 4C 8G)<br/>REGISTER_IP=192.168.4.73"]
             LB["judge-lb (Nginx :8083->8083)"]
             JW1["judge-worker #1 (expose 8083)"]
             JW2["judge-worker #2 (expose 8083)"]
@@ -199,8 +200,8 @@ flowchart LR
    - Go 标准库 `httputil.ReverseProxy` 默认不会立即刷新响应流，会导致 `ai-agent` 的流式打字机效果卡到结束才一次性吐出。
    - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 60s`（不设总请求超时以免截断长流）。
 4. **判题沙箱多线程限制、内存测量与 `RLIMIT_CPU` 整秒陷阱**：
-   - **禁止在多线程进程中使用 `preexec_fn`**：`judge-worker` 同时运行 FastAPI、RabbitMQ Consumer 与 Nacos 心跳线程，Python `fork()+preexec_fn` 存在死锁风险。统一改用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576 -- <cmd>`（且 `g++` 编译阶段不套用用户内存限制）；
-   - `stdout`/`stderr` 重定向到临时目录文件后仅读前 64KB，避免 `stdout=PIPE` 撑爆 512MB 容器；`memory_kb` 通过 `os.wait4`（或 `/usr/bin/time -f "%M"`）单次获取，禁止使用会被历史 `g++` 编译污染的 `RUSAGE_CHILDREN`；
+   - **禁止在多线程进程中使用 `preexec_fn`**：`judge-worker` 同时运行 FastAPI、RabbitMQ Consumer 与 Nacos 心跳线程，Python `fork()+preexec_fn` 存在死锁风险。统一改用 Linux 原生 `prlimit --cpu=... --as=... --fsize=... -- <cmd>`；编译期（`--as=448MB --fsize=16MB`）与运行期（Python 兜底 `192/+64MB`，C++ 兜底 `64/+32MB`，上限 `448MB`）分别施加资源限制，并结合 `ru_maxrss` 与 `MemoryError` / `std::bad_alloc` 判定 `MLE`；
+   - `stdout`/`stderr` 重定向到临时目录文件后，判题答案比对读取最多 1MB（对齐 `--fsize`）避免大输出误判，接口展示与 `failed_case` 仍截断至 64KB / 500 字符；`memory_kb` 通过 `os.wait4` 单次获取，禁止使用会被历史 `g++` 编译污染的 `RUSAGE_CHILDREN`；
    - `RLIMIT_CPU` 仅接受整数秒，必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。
 5. **Judge Worker 水平扩容与双机通信设计**：
    - `judge-worker` 在 Compose 中严禁绑定宿主机 `ports:`，只 `expose: ["8083"]` 以支持 `--scale judge-worker=N`；

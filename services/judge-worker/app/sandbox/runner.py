@@ -41,7 +41,8 @@ from .comparator import build_failed_case, outputs_match, truncate_bytes
 
 logger = logging.getLogger("judge_worker.sandbox")
 
-READ_LIMIT_BYTES = 65536          # 捕获 stdout/stderr 的最大读取量（64KB）
+READ_LIMIT_BYTES = 65536          # 捕获 stdout/stderr 的最大展示读取量（64KB）
+COMPARE_LIMIT_BYTES = 1048576     # 用于答案比对的 stdout 读取上限（1MB，对齐 --fsize）
 ERROR_LIMIT_BYTES = 1024          # 回写/返回报错信息的截断上限（1KB）
 FSIZE_LIMIT_BYTES = 1048576       # 单文件输出上限（1MB，防爆盘）
 COMPILE_AS_LIMIT_BYTES = 448 * 1024 * 1024   # 编译期虚拟内存上限（448MB < 容器 512m）
@@ -119,6 +120,7 @@ class _RunOutcome:
     exit_code: int = 0
     term_signal: int = 0
     stdout: str = ""
+    full_stdout: str = ""
     stderr: str = ""
     time_ms: int = 0
     memory_kb: int = 0
@@ -378,23 +380,24 @@ class Sandbox:
             pass
 
         term_signal = os.WTERMSIG(status) if os.WIFSIGNALED(status) else 0
-        stdout = _read_limited(out_path, READ_LIMIT_BYTES)
+        full_stdout = _read_limited(out_path, COMPARE_LIMIT_BYTES)
+        stdout = truncate_bytes(full_stdout, READ_LIMIT_BYTES)
         stderr = _read_limited(err_path, READ_LIMIT_BYTES)
         memory_kb = int(getattr(rusage, "ru_maxrss", 0) or 0)
 
         if timed_out:
-            return _RunOutcome("TLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
+            return _RunOutcome("TLE", exit_code, term_signal, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
         if term_signal in (signal.SIGXCPU, signal.SIGKILL) and elapsed_ms >= time_limit_ms:
             # 契约：因 SIGXCPU 或 SIGKILL 退出且耗时 >= time_limit_ms，同样判 TLE
-            return _RunOutcome("TLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
+            return _RunOutcome("TLE", exit_code, term_signal, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
         if term_signal == signal.SIGXCPU:
             # 多线程等场景下 CPU 时间先于 wall-clock 触顶，同样属于超时
-            return _RunOutcome("TLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
+            return _RunOutcome("TLE", exit_code, term_signal, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
         if _looks_like_mle(exit_code, term_signal, stderr, memory_kb, memory_limit_kb):
-            return _RunOutcome("MLE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
+            return _RunOutcome("MLE", exit_code, term_signal, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
         if exit_code != 0:
-            return _RunOutcome("RE", exit_code, term_signal, stdout, stderr, elapsed_ms, memory_kb)
-        return _RunOutcome("OK", exit_code, 0, stdout, stderr, elapsed_ms, memory_kb)
+            return _RunOutcome("RE", exit_code, term_signal, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
+        return _RunOutcome("OK", exit_code, 0, stdout, full_stdout, stderr, elapsed_ms, memory_kb)
 
     @staticmethod
     def _describe_re(outcome: _RunOutcome) -> str:
@@ -470,7 +473,7 @@ class Sandbox:
                         truncate_bytes(message, ERROR_LIMIT_BYTES),
                         build_failed_case(index, input_text, expected, outcome.stdout),
                     )
-                if not outputs_match(outcome.stdout, expected):
+                if not outputs_match(outcome.full_stdout, expected):
                     return JudgeResult(
                         STATUS_WA, passed, total, max_time, max_mem, "",
                         build_failed_case(index, input_text, expected, outcome.stdout),
@@ -531,7 +534,7 @@ class Sandbox:
                 )
 
             skip_compare = expected_output is None or expected_output == ""
-            if skip_compare or outputs_match(outcome.stdout, expected_output):
+            if skip_compare or outputs_match(outcome.full_stdout, expected_output):
                 status = STATUS_AC
             else:
                 status = STATUS_WA

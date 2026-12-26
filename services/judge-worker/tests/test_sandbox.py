@@ -238,6 +238,15 @@ def test_dry_run_stdout_capture_capped_at_64kb():
     assert len(result.stdout) == 65536
 
 
+def test_outputs_match_uses_full_stdout_beyond_64kb():
+    sandbox = make_sandbox()
+    code = "print('a' * 70000 + 'Z')\n"
+    expected_ok = "a" * 70000 + "Z\n"
+    expected_diff_tail = "a" * 70000 + "Y\n"
+    assert sandbox.evaluate("python", code, [{"input": "", "output": expected_ok}]).status == STATUS_AC
+    assert sandbox.evaluate("python", code, [{"input": "", "output": expected_diff_tail}]).status == STATUS_WA
+
+
 def test_dry_run_expected_output_variants():
     sandbox = make_sandbox()
     code = "print('hello')\n"

@@ -27,6 +27,7 @@ from .envelope import (
 from .errors import install_exception_handlers
 from .llm import LLMBackend, OpenAIBackend, UnavailableBackend
 from .nacos import NacosClient, NacosRegistry
+from .narrative import build_rule_based_analysis, chunk_text
 from .observability import (
     AI_CACHE_HITS_TOTAL,
     AI_CACHE_MISSES_TOTAL,
@@ -379,8 +380,11 @@ def create_app(
         # 4.5) 同键并发未命中合并（singleflight），防止重复扣费
         flight: asyncio.Future | None = None
         if cacheable and settings.ai_cache_enabled:
-            is_leader, candidate = runtime.service.acquire_flight(cache_key)
-            if not is_leader:
+            for _ in range(2):
+                is_leader, candidate = runtime.service.acquire_flight(cache_key)
+                if is_leader:
+                    flight = candidate
+                    break
                 wait_timeout = max(settings.llm_timeout_seconds * 2, 30.0)
                 try:
                     shared = await asyncio.wait_for(asyncio.shield(candidate), timeout=wait_timeout)
@@ -392,11 +396,43 @@ def create_app(
                 cached_after = await runtime.service.cache_get(cache_key)
                 if cached_after:
                     return _hit_response(cached_after)
-                is_leader, flight = runtime.service.acquire_flight(cache_key)
-                if not is_leader:
-                    flight = None
-            else:
-                flight = candidate
+            if flight is None:
+                # 连续等待后前导请求仍在执行：直接返回规则降级，避免重复调用付费大模型
+                fallback_text = build_rule_based_analysis(detail)
+                if stream:
+                    async def _busy_degrade():
+                        for piece in chunk_text(fallback_text):
+                            yield sse_event(EVENT_TOKEN, {"content": piece})
+                        yield sse_event(
+                            EVENT_ERROR,
+                            {
+                                "code": CODE_LLM_DEGRADED,
+                                "message": "相同诊断请求正在处理中，已返回基础错因分析",
+                                "degraded": True,
+                            },
+                        )
+                    return StreamingResponse(
+                        _busy_degrade(),
+                        media_type=SSE_CONTENT_TYPE,
+                        headers=SSE_HEADERS,
+                    )
+                return JSONResponse(
+                    content=envelope(
+                        code=CODE_LLM_DEGRADED,
+                        message="llm degraded",
+                        data={
+                            "analysis": fallback_text,
+                            "suggested_code": "",
+                            "tool_trace": [],
+                            "cached": False,
+                            "mock": bool(settings.llm_mock_mode),
+                            "degraded": True,
+                            "mode": diagnose_mode,
+                            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                        },
+                        request_id=request_id,
+                    )
+                )
 
         if cacheable:
             AI_CACHE_MISSES_TOTAL.inc()

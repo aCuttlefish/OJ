@@ -385,6 +385,7 @@
      }
      ```
    - Response (`200`): `{ "code": 0, "message": "ok", "data": { "updated": true }, "request_id": "..." }`
+  - **超时补偿扫描**：`problem-submission` 后台每 1 分钟扫描超过 5 分钟仍处于 `PENDING` 或 `JUDGING` 的记录，将其状态置为 `SE` 并清理对应缓存。
 
 ### 6.2 `judge-worker :8083` 提供的内部接口
 
@@ -449,8 +450,8 @@
 
 | Key 模式 | 用途 | TTL | 维护方 |
 | :--- | :--- | :--- | :--- |
-| `oj:problems:list` | 题目列表缓存（JSON 字符串） | `60s` | `problem-submission` |
-| `oj:problem:{id}` | 单个题目公开详情缓存 | `300s` | `problem-submission` |
+| `oj:problems:list:ver` / `oj:problems:list:v{ver}:...` | 题目列表版本号及分页缓存（写入时 `INCR ver` 实现逻辑失效，TTL 含 `[0, 20%)` 抖动） | `60s`（+抖动） | `problem-submission` |
+| `oj:problem:{id}` | 单个题目公开详情缓存（不存在时写入 `__NOT_FOUND__` 空值占位符，TTL `30s`+抖动防穿透） | `300s`（+抖动） | `problem-submission` |
 | `oj:submission:{id}` | 已达终态的提交结果缓存 | `120s` | `problem-submission` |
 | `oj:idem:{user_id}:{key}` | 防重复提交幂等锁 | `30s` | `problem-submission` |
 | `oj:ratelimit:{user_id}:{route_key}` | 网关用户级限流窗口 | `60s` | `gateway-auth` |

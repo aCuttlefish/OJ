@@ -29,23 +29,23 @@
 - 针对代码提交与 AI 诊断接口实行基于用户的限流，针对 AI 服务配置熔断降级。
 
 ### FR-2 题库管理与幂等异步提交（`problem-submission`）
-- 预置至少 5 道经典算法题（含样例与隐藏测试用例），支持管理员新增题目；
-- 提供题目列表、题目详情（隐去隐藏测试用例）、个人提交历史与单次提交结果查询；
-- 用户提交代码后，支持通过 `Idempotency-Key` 防止短时间内重复点击造成多次判题；记录先以 `PENDING` 写入 OpenGauss，随后投递至 RabbitMQ 即刻返回提交 ID，由前端轮询最终状态。
+- 预置 106 道算法题（含 Hot 100，含样例与隐藏测试用例），支持管理员新增、编辑题目与隐藏测试点；
+- 提供服务端分页与关键词检索的题目列表、题目详情（隐去隐藏测试用例）、个人提交历史与单次提交结果查询；
+- 用户提交代码后，支持通过 `Idempotency-Key` 防止短时间内重复点击造成多次判题；记录先以 `PENDING` 写入 OpenGauss，随后投递至 RabbitMQ 即刻返回提交 ID，由前端轮询最终状态；后台每分钟扫描超过 5 分钟仍滞留于 `PENDING/JUDGING` 的任务并补偿置为 `SE`。
 
 ### FR-3 弹性隔离代码判题（`judge-worker`）
 - 消费 RabbitMQ 中的判题任务，支持 `python` 和 `cpp` 两种语言；
-- 在限制了 CPU 时间（如 2000ms）、内存上限（如 256MB）和进程数的沙箱环境中逐个运行测试用例；
-- 精确输出 8 种标准状态：`PENDING` / `JUDGING` / `AC` / `WA` / `TLE` / `RE` / `CE` / `SE`，并记录耗时、内存、通过用例数及首个失败用例信息回写题库服务；
+- 在限制了 CPU 时间（如 2000ms）、内存上限（如 256MB）和进程数的沙箱环境中逐个运行测试用例（编译期与运行期均施加 `prlimit` 限制）；
+- 精确输出 9 种标准状态：`PENDING` / `JUDGING` / `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`，并记录耗时、内存、通过用例数及首个失败用例信息回写题库服务；
 - 对外（内网）暴露 `dry-run` 试运行接口，供 AI Debug Agent 验证构造的边界用例或修复代码。
 
 ### FR-4 AI Debug Agent 闭环诊断（`ai-agent`）
-- 当用户针对某次提交触发“AI 诊断”时，Agent 通过工具调用（Function Calling）自主完成以下步骤：
-  1. 调用 `problem-submission` 内部接口获取题目描述、用户代码、报错输出与首个失败用例；
-  2. 结合大模型能力定位逻辑 bug 或时间复杂度瓶颈，生成修复建议与 1 组新的边界测试输入；
-  3. **调用 `judge-worker` 内部 `dry-run` 接口**，把边界用例或修复后代码放入真实沙箱试运行并拿到运行结果；
-  4. 通过 SSE（Server-Sent Events）将工具调用过程与诊断结论流式推给前端。
-- 支持 Redis 诊断结果缓存及 `LLM_MOCK_MODE` / 超时降级策略。
+- 当用户针对某次提交触发“AI 诊断”时，支持**完整修复（`fix`）**与**启发提示（`hint`，不直接给出完整代码）**双模式，以及保留最近 6 条对话的多轮追问（`history`）；Agent 通过工具调用（Function Calling）自主完成以下步骤：
+  1. 调用 `problem-submission` 内部接口获取题目描述、用户代码、报错输出与首个失败用例（用户代码以 `<untrusted_student_code>` 标签隔离）；
+  2. 结合大模型能力定位逻辑 bug 或时间复杂度瓶颈，生成修复建议或引导性问题；
+  3. **调用 `judge-worker` 内部 `dry-run` 接口**（默认上限 `AI_MAX_DRY_RUN_CALLS=2`，`hint` 模式上限 `1`），把边界用例或修复后代码放入真实沙箱试运行并拿到运行结果；
+  4. 通过 SSE（Server-Sent Events）将工具调用过程、诊断结论与 Token 用量（`usage`）流式推给前端，并暴露 Prometheus 指标 `ai_llm_tokens_total`。
+- 支持 Redis 诊断结果缓存、同键并发请求合并（Singleflight）及 `LLM_MOCK_MODE` / 超时规则降级策略。
 
 ---
 

@@ -38,7 +38,7 @@
 | **S5** | **可修改性/缓存性能** | 重复请求同一道题与相同错误代码的 AI 诊断 | 高频访问场景 | `problem-submission` & `ai-agent` | Redis 缓存命中后，题目详情延迟显著下降，AI 诊断响应由数秒降至几十毫秒，LLM Token 消耗归零 | 旁路缓存（Cache-Aside） |
 | **S6** | **可用性（LLM 降级）** | 云端 LLM 超时、限流、鉴权失败或断网 | 主干服务正常、用户正在请求 AI 诊断 | `ai-agent` | 在 `LLM_TIMEOUT_SECONDS` 内结束等待；流式先输出规则摘要再发 `error{50302}`，非流式返回 HTTP 200 + `code:50302`；看题、提交和判题不可用率为 0% | 独立超时 + 规则降级 + 降级结果不缓存 |
 | **S7** | **安全性（访问控制）** | 用户 A 请求用户 B 的 `submission_id`，或在提问中诱导模型查询其他提交 | AI 诊断请求到达、尚未开启 SSE | `ai-agent` | 越权请求在开流前返回 403 + `40301`；模型篡改工具参数时执行器拒绝调用，其他提交内容不进入模型上下文 | 前置归属校验 + `submission_id` 工具级一致性锁 |
-| **S8** | **可测试性/可演示性** | 无外网、无 API Key、无真实 Redis | 本地单测或 VMware 离线验收 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具闭环；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 49 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
+| **S8** | **可测试性/可演示性** | 无外网、无 API Key、无真实 Redis | 本地单测或 VMware 离线验收 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具闭环；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 58 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
 | **S9** | **可修改性** | 更换 OpenAI 兼容模型供应商或增加新工具 | 服务配置/代码演进 | `ai-agent` | 换供应商只改 `LLM_BASE_URL`、`LLM_MODEL`；新增工具主要局限于 schema 与执行分支，SSE 事件协议不变 | OpenAI 兼容适配器 + 统一 ToolExecutor |
 
 ---
@@ -68,7 +68,7 @@
 | 故障检测与降级 | SDK 异常统一包装、规则化 `50302` 输出、降级计数 | `llm.py`、`agent.py`、`ai_llm_degraded_total` |
 | 熔断协同 | LLM 降级使用 HTTP 200 + 业务码 50302，避免把外部模型故障计入网关 5xx 熔断 | `main.py` 非流式响应与 SSE `error` 事件 |
 | 依赖切除 | Redis 异常按未命中处理，健康状态只标记 degraded | `cache.py`、`GET /health` |
-| 限制资源消耗 | 工具调用轮次上限固定为 4 | `LLMAgent` |
+| 限制资源消耗 | 工具调用轮次上限固定为 4，沙箱试运行次数上限 `AI_MAX_DRY_RUN_CALLS=2`（`hint` 模式为 `1`） | `LLMAgent`、`ToolExecutor` |
 | 输入校验与最小权限 | 开流前归属校验；工具内再次锁定 `submission_id` | `main.diagnose()`、`ToolExecutor` |
 | 提升性能 | 内容寻址结果缓存；复用前置已取的上下文 | `oj:ai:cache:{sha256}`、`get_submission_context` |
 | 可修改性与可测试性 | 依赖注入、OpenAI 兼容后端、MockTransport / MemoryCache / 假 LLM | `create_app()`、`tests/` |
@@ -150,3 +150,24 @@
 | 3. 提交异常申请大内存 `a = [1] * (10**9)`（第 1 题） | 判 **RE**：`prlimit --as=256MB` 触发 `MemoryError`（traceback 截断回写 1KB）；`time_ms≈17ms`、`failed_case.case_index=1`；进程退出，内存立即回收。 | <0.5s（进程非零退出即终止） | 否（随后正常提交判 AC） |
 
 > **补充安全验证（2026-12-22 实测）**：① 探密代码 `import os; print('|'.join(sorted(os.environ.keys())))` 的 `failed_case.actual` 仅为 `HOME|LC_CTYPE|PATH|TMPDIR`，未泄露容器内 `INTERNAL_API_TOKEN`、`RABBITMQ_PASSWORD` 等任何密钥（最小环境变量白名单生效）；② 百万字符输出 `print('a' * 2000000)` 触发 `--fsize=1MB` 限制，判 **RE**（`OSError: [Errno 27] File too large`），stdout 回传截断至最前 64KB、失败用例字段截断 500 字符；③ 攻击后紧接提交正常代码判 **AC**（0.42s），判题宿主机全程无卡顿。原始输出见 `小组作业/results/exp3_console.txt`。
+
+### 4.4 2026-12-26 终版实测记录（华为云双 4C8G FlexusX + DeepSeek）
+
+环境：ECS-1（`ecs-23cd-0001`，4C8G，`124.70.82.110` / `192.168.11.39`）+ ECS-2（`ecs-23cd-0002`，4C8G，`120.46.200.69` / `192.168.4.73`），启用真实 `deepseek-chat`、`MLE` 判定、Lua 滑动窗口限流、缓存异常防护及 5 分钟超时补偿扫描。
+
+- **实验一（VPC 内网经网关读 `GET /api/v1/problems/1`，50 并发 × 15s，各 6,200 次，0% 报错）**：
+  - 无缓存 → 开启 Redis：均值 `1.52 → 0.81 ms`（`-46.7%`），P50 `1.34 → 0.65 ms`（`-51.5%`），P95 `2.65 → 1.71 ms`（`-35.5%`），P99 `5.35 → 3.15 ms`（`-41.1%`）；
+  - 空值缓存防穿透（`/problems/999999`，2,592 次 404，0% 报错）：均值 `0.38 ms`，Redis 写入 `__NOT_FOUND__`（TTL `29 s`）；
+  - 直连 `:8081` 饱和压测：有/无缓存均约 `9,100 QPS`（单行主键热页命中 OpenGauss `shared_buffers`，瓶颈转向 JSON 序列化 CPU）；无间隔压测网关 `>4,300 QPS` 时暴露默认 `ReverseProxy` 连接池临时端口耗尽问题，已通过显式配置 `MaxIdleConnsPerHost: 100` 修复。
+- **实验二（ECS-2 判题节点水平扩容，60 并发提交 × 0.3s 负载，0% 报错，全部 `WA`）**：
+  - `1 副本`：`29.27 s`（`123.0 份/分`，`1.00×`，受理 P50 `52.68 ms`）；
+  - `2 副本`：`14.66 s`（`245.5 份/分`，`2.00×`，受理 P50 `31.70 ms`）；
+  - `4 副本`：`7.50 s`（`479.7 份/分`，`3.90×`，受理 P50 `29.00 ms`）。
+- **实验三（故障注入与安全验证）**：
+  - 停 `oj-ai-agent`：连续 4 次调用 `0.63–1.15 ms` 返回 HTTP `503`，主站题库正常 `200`（`2.75 ms`），重启 `22 s` 后恢复 `200`；
+  - 死循环 `while True`（限 `1000 ms`）：`1201 ms` 强杀判 `TLE`；
+  - 内存超限 `[0] * 10**8`（限 `128 MB`）：`15 ms` 精准判 `MLE`（峰值 `60,080 KB`）；
+  - 2 MB stdout 截断至 `64 KB` 判 `RE`；环境变量白名单仅 `HOME,LC_CTYPE,PATH,TMPDIR`；管理端未登录 `401`、`student1` 访问 `403`。
+- **AI Debug Agent 实测（真实 DeepSeek，`sid=3`）**：
+  - 优化前（未限试运行次数，4 次沙箱调用）：`26.48 s`；
+  - 优化后 `fix` 模式（1 次沙箱调用）：`2.06 s`（`3,825 Token`）；`hint` 模式（0 次沙箱调用）：`2.17 s`（`2,430 Token`）；多轮追问（绕过缓存）：`2.12 s`（`2,731 Token`）；Redis 缓存命中：`0.007 s`（`0 Token`）。

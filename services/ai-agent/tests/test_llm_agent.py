@@ -502,3 +502,45 @@ def test_token_usage_accumulated_and_exported_to_metrics():
     }
     assert _counter_val(after_txt, "prompt") - _counter_val(before_txt, "prompt") == 320.0
     assert _counter_val(after_txt, "completion") - _counter_val(before_txt, "completion") == 80.0
+
+
+def test_singleflight_follower_degrades_when_leader_stays_inflight(monkeypatch):
+    import asyncio
+    from app.service import compute_cache_key
+
+    stub = DownstreamStub(detail=DETAIL_TLE, dry_run=DRY_RUN_AC_RESULT)
+    backend = ScriptedBackend([make_token_chunks("不应被调用")])
+    app, settings, _ = build_app(stub, settings=_llm_settings(), llm_backend=backend)
+    key = compute_cache_key(
+        DETAIL_TLE, "", mode="llm", model=settings.llm_model, diagnose_mode="fix"
+    )
+
+    real_wait_for = asyncio.wait_for
+
+    async def fast_timeout(aw, timeout=None):
+        if timeout and timeout >= 30.0:
+            raise asyncio.TimeoutError()
+        return await real_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", fast_timeout)
+
+    async def scenario():
+        async with app_client(app) as client:
+            is_leader, leader_fut = app.state.runtime.service.acquire_flight(key)
+            assert is_leader is True
+            try:
+                resp = await client.post(
+                    "/api/v1/ai/diagnose",
+                    json={"submission_id": 1001, "stream": False},
+                    headers=HEADERS,
+                )
+                return resp
+            finally:
+                app.state.runtime.service.finish_flight(key, leader_fut, None)
+
+    resp = run(scenario())
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["code"] == 50302
+    assert body["data"]["degraded"] is True
+    assert backend.messages_history == []  # 未重复调用 LLM

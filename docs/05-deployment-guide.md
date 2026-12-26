@@ -122,6 +122,19 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 | `rabbitmq_queue_consumers.png` | RabbitMQ `oj.judge.queue` 详情：`durable=true`、Consumers=2（ECS-2 两个判题副本） |
 | `prometheus_targets.png` | Prometheus Targets：本地 3 个服务 + `judge-worker-cloud`（192.168.0.38:8083）全部 UP |
 
+### 2.5 最终生产双机部署记录（2026-12-26，双 4C8G FlexusX + DeepSeek）
+
+答辩前最终生产集群已迁移至两台华为云 FlexusX（华北-北京四 可用区 7，按需计费，Ubuntu 22.04）：
+
+| 节点 | 实例名 | 规格 | 公网 EIP | 内网 IP | 部署内容 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| ECS-1 | `ecs-23cd-0001` | FlexusX 4 vCPU / 8 GiB | `124.70.82.110` | `192.168.11.39` | `frontend`、`gateway-auth`、`problem-submission`、`ai-agent`（接入真实 DeepSeek）、OpenGauss、Redis、RabbitMQ、Nacos、Prometheus、Grafana（10 容器） |
+| ECS-2 | `ecs-23cd-0002` | FlexusX 4 vCPU / 8 GiB | `120.46.200.69` | `192.168.4.73` | `judge-lb`（Nginx :8083）+ `judge-worker` × 2（3 容器） |
+
+- **线上镜像实测体积**：`problem-submission:v1.0` `39.5 MB`、`gateway-auth:v1.0` `45.2 MB`、`frontend:v1.0` `76.0 MB`、`ai-agent:v1.0` `237 MB`、`judge-worker:v1.0` `577 MB`。
+- **关键线上能力**：`ai-agent` 已通过 `.env`（`chmod 640`）注入 DeepSeek 密钥并关闭 Mock 模式（`LLM_MOCK_MODE=false`、`LLM_MODEL=deepseek-chat`）；题库已预置 106 道题（含 Hot 100）并建复合索引 `idx_problems_difficulty_id`；`judge-worker` 已启用编译/运行期分离 `prlimit` 与 `MLE` 判定。
+- **访问入口**：公网仅开放 HTTP `80`（`http://124.70.82.110/`），管理控制台（Nacos `8848`、RabbitMQ `15672`、Prometheus `9090`、Grafana `3001`）统一经 SSH 隧道访问。
+
 ---
 
 ## 3. VMware 虚拟机交付规范（彭启诚主责，对应第 8 页硬性要求）

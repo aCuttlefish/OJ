@@ -46,7 +46,7 @@
    ```json
    { "code": 0, "message": "ok", "data": {}, "request_id": "uuid" }
    ```
-4. **判题状态枚举（严格大写）**：`PENDING`, `JUDGING`, `AC`, `WA`, `TLE`, `RE`, `CE`, `SE`
+4. **判题状态枚举（严格大写）**：`PENDING`, `JUDGING`, `AC`, `WA`, `TLE`, `MLE`, `RE`, `CE`, `SE`
 5. **支持语言枚举（严格小写）**：`python`, `cpp`
 6. **RabbitMQ**：Exchange=`oj.judge.exchange`（`direct`, `durable=true`, `auto_delete=false`），Queue=`oj.judge.queue`（`durable=true`, `auto_delete=false`, `exclusive=false`），RoutingKey=`judge.task`
 7. **内部接口鉴权**：所有 `/internal/v1/*` 接口必须校验请求头 `X-Internal-Token == INTERNAL_API_TOKEN`；网关必须拦截外部对 `/internal/*` 的访问并返回 `40301`。
