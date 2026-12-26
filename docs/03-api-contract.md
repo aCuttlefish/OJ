@@ -114,7 +114,8 @@
 
 ### 5.2 题库与提交模块（`gateway-auth` 转发至 `problem-submission :8081`）
 
-- **题目列表**：`GET /api/v1/problems`（免鉴权）
+- **题目列表（服务端分页与搜索）**：`GET /api/v1/problems?page=1&page_size=20&difficulty=Easy&keyword=sum`（免鉴权）
+  - 可选 Query 参数：`page`（默认 `1`）、`page_size`（默认 `20`，上限 `100`）、`difficulty`（`Easy` / `Medium` / `Hard`）、`keyword`（最长 100 字符，支持题号/标题不区分大小写模糊匹配，自动转义 `%`/`_`/`\`）。
   - Response (`200`):
     ```json
     {
@@ -123,7 +124,11 @@
       "data": {
         "items": [
           { "id": 1, "title": "A + B Problem", "difficulty": "Easy", "time_limit_ms": 2000, "memory_limit_mb": 256 }
-        ]
+        ],
+        "total": 106,
+        "page": 1,
+        "page_size": 20,
+        "total_pages": 6
       },
       "request_id": "..."
     }

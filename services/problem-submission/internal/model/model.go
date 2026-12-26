@@ -19,6 +19,21 @@ type Summary struct {
 	MemoryLimitMB int    `json:"memory_limit_mb"`
 }
 
+type ProblemFilter struct {
+	Page       int
+	PageSize   int
+	Keyword    string
+	Difficulty string
+}
+
+type ProblemPage struct {
+	Items      []Summary `json:"items"`
+	Total      int64     `json:"total"`
+	Page       int       `json:"page"`
+	PageSize   int       `json:"page_size"`
+	TotalPages int       `json:"total_pages"`
+}
+
 type Case struct {
 	Input  string `json:"input"`
 	Output string `json:"output"`

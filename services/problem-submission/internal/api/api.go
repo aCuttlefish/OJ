@@ -18,7 +18,7 @@ import (
 )
 
 type Service interface {
-	ListProblems(context.Context) ([]model.Summary, error)
+	ListProblems(context.Context, model.ProblemFilter) (model.ProblemPage, error)
 	Problem(context.Context, int64) (model.Problem, error)
 	CreateProblem(context.Context, model.NewProblem) (int64, error)
 	Submit(context.Context, int64, string, model.Submit) (int64, error)

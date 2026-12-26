@@ -12,11 +12,33 @@ import (
 )
 
 func (h handler) listProblems(c *gin.Context) {
-	items, err := h.svc.ListProblems(c.Request.Context())
-	if items == nil {
-		items = []model.Summary{}
+	page, pageOK := positiveID(c.DefaultQuery("page", "1"))
+	size, sizeOK := positiveID(c.DefaultQuery("page_size", "20"))
+	size = min(size, 100)
+	if !pageOK || !sizeOK || page > math.MaxInt || page-1 > math.MaxInt/size {
+		fail(c, http.StatusBadRequest)
+		return
 	}
-	respond(c, http.StatusOK, gin.H{"items": items}, err)
+	difficulty := strings.TrimSpace(c.Query("difficulty"))
+	if difficulty != "" && difficulty != "Easy" && difficulty != "Medium" && difficulty != "Hard" {
+		fail(c, http.StatusBadRequest)
+		return
+	}
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	if utf8.RuneCountInString(keyword) > 100 {
+		fail(c, http.StatusBadRequest)
+		return
+	}
+	res, err := h.svc.ListProblems(c.Request.Context(), model.ProblemFilter{
+		Page:       int(page),
+		PageSize:   int(size),
+		Keyword:    keyword,
+		Difficulty: difficulty,
+	})
+	if res.Items == nil {
+		res.Items = []model.Summary{}
+	}
+	respond(c, http.StatusOK, res, err)
 }
 
 func (h handler) problem(c *gin.Context, id int64) {

@@ -4,8 +4,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +18,7 @@ import (
 )
 
 type Repository interface {
-	ListProblems(context.Context) ([]model.Summary, error)
+	ListProblems(context.Context, model.ProblemFilter) (model.ProblemPage, error)
 	Problem(context.Context, int64) (model.Problem, error)
 	CreateProblem(context.Context, model.NewProblem) (int64, error)
 	TestCases(context.Context, int64) (model.TestCases, error)
@@ -33,23 +36,55 @@ type Publisher interface {
 
 type Service struct {
 	Repository
-	redis     *redis.Client
-	publisher Publisher
-	cache     bool
+	redis            *redis.Client
+	publisher        Publisher
+	cache            bool
+	jitter           func(time.Duration) time.Duration
+	listFlight       flightGroup[model.ProblemPage]
+	problemFlight    flightGroup[model.Problem]
+	submissionFlight flightGroup[model.Submission]
+}
+
+func defaultJitter(base time.Duration) time.Duration {
+	if base < 5 {
+		return base
+	}
+	return base + time.Duration(rand.Int64N(int64(base/5)))
 }
 
 func New(db Repository, r *redis.Client, p Publisher, cache bool) *Service {
-	return &Service{Repository: db, redis: r, publisher: p, cache: cache}
+	return &Service{Repository: db, redis: r, publisher: p, cache: cache, jitter: defaultJitter}
 }
 
-const listKey = "oj:problems:list"
+const (
+	listVerKey        = "oj:problems:list:ver"
+	notFoundSentinel  = "__NOT_FOUND__"
+	listBaseTTL       = time.Minute
+	problemBaseTTL    = 5 * time.Minute
+	submissionBaseTTL = 2 * time.Minute
+	notFoundBaseTTL   = 30 * time.Second
+	flightTimeout     = 5 * time.Second
+)
 
-func (s *Service) get(ctx context.Context, key string, dest any) bool {
+func (s *Service) ttl(base time.Duration) time.Duration {
+	if s.jitter == nil {
+		return base
+	}
+	return s.jitter(base)
+}
+
+func (s *Service) getCached(ctx context.Context, key string, dest any) (hit bool, notFound bool) {
 	if !s.cache {
-		return false
+		return false, false
 	}
 	raw, err := s.redis.Get(ctx, key).Bytes()
-	return err == nil && json.Unmarshal(raw, dest) == nil
+	if err != nil {
+		return false, false
+	}
+	if string(raw) == notFoundSentinel {
+		return true, true
+	}
+	return json.Unmarshal(raw, dest) == nil, false
 }
 
 func (s *Service) put(ctx context.Context, key string, value any, ttl time.Duration) {
@@ -61,35 +96,109 @@ func (s *Service) put(ctx context.Context, key string, value any, ttl time.Durat
 	}
 }
 
-func (s *Service) ListProblems(ctx context.Context) ([]model.Summary, error) {
-	var list []model.Summary
-	if s.get(ctx, listKey, &list) && list != nil {
-		return list, nil
+func (s *Service) putNotFound(ctx context.Context, key string) {
+	if !s.cache {
+		return
 	}
-	list, err := s.Repository.ListProblems(ctx)
-	if err == nil {
-		s.put(ctx, listKey, list, time.Minute)
+	_ = s.redis.Set(ctx, key, notFoundSentinel, s.ttl(notFoundBaseTTL)).Err()
+}
+
+func (s *Service) listVersion(ctx context.Context) (string, bool) {
+	if !s.cache {
+		return "", false
 	}
-	return list, err
+	v, err := s.redis.Get(ctx, listVerKey).Result()
+	if errors.Is(err, redis.Nil) {
+		return "0", true
+	}
+	if err != nil {
+		return "", false
+	}
+	return v, true
+}
+
+func (s *Service) ListProblems(ctx context.Context, filter model.ProblemFilter) (model.ProblemPage, error) {
+	filter.Keyword = strings.TrimSpace(filter.Keyword)
+	// Bypass Redis for free-text searches to avoid polluting cache with arbitrary keywords,
+	// while still coalescing identical concurrent queries via singleflight.
+	if filter.Keyword != "" {
+		flightKey := fmt.Sprintf("search:p%d:s%d:d%s:k%s",
+			filter.Page, filter.PageSize, filter.Difficulty, strings.ToLower(filter.Keyword))
+		return s.listFlight.Do(flightKey, func() (model.ProblemPage, error) {
+			dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
+			defer cancel()
+			return s.Repository.ListProblems(dbCtx, filter)
+		})
+	}
+
+	ver, cacheable := s.listVersion(ctx)
+	cacheKey := fmt.Sprintf("oj:problems:list:v%s:p%d:s%d:d%s", ver, filter.Page, filter.PageSize, filter.Difficulty)
+	if cacheable {
+		var page model.ProblemPage
+		if hit, _ := s.getCached(ctx, cacheKey, &page); hit && page.Items != nil {
+			return page, nil
+		}
+	}
+
+	flightKey := fmt.Sprintf("list:v%s:p%d:s%d:d%s", ver, filter.Page, filter.PageSize, filter.Difficulty)
+	return s.listFlight.Do(flightKey, func() (model.ProblemPage, error) {
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
+		defer cancel()
+		if cacheable {
+			var page model.ProblemPage
+			if hit, _ := s.getCached(dbCtx, cacheKey, &page); hit && page.Items != nil {
+				return page, nil
+			}
+		}
+		page, err := s.Repository.ListProblems(dbCtx, filter)
+		if err == nil && cacheable {
+			s.put(dbCtx, cacheKey, page, s.ttl(listBaseTTL))
+		}
+		return page, err
+	})
 }
 
 func (s *Service) Problem(ctx context.Context, id int64) (model.Problem, error) {
 	key := fmt.Sprintf("oj:problem:%d", id)
 	var problem model.Problem
-	if s.get(ctx, key, &problem) && problem.ID == id {
-		return problem, nil
+	if hit, notFound := s.getCached(ctx, key, &problem); hit {
+		if notFound {
+			return model.Problem{}, model.ErrNotFound
+		}
+		if problem.ID == id {
+			return problem, nil
+		}
 	}
-	problem, err := s.Repository.Problem(ctx, id)
-	if err == nil {
-		s.put(ctx, key, problem, 5*time.Minute)
-	}
-	return problem, err
+	return s.problemFlight.Do(key, func() (model.Problem, error) {
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
+		defer cancel()
+		var cached model.Problem
+		if hit, notFound := s.getCached(dbCtx, key, &cached); hit {
+			if notFound {
+				return model.Problem{}, model.ErrNotFound
+			}
+			if cached.ID == id {
+				return cached, nil
+			}
+		}
+		p, err := s.Repository.Problem(dbCtx, id)
+		if errors.Is(err, model.ErrNotFound) {
+			s.putNotFound(dbCtx, key)
+			return model.Problem{}, err
+		}
+		if err == nil {
+			s.put(dbCtx, key, p, s.ttl(problemBaseTTL))
+		}
+		return p, err
+	})
 }
 
 func (s *Service) CreateProblem(ctx context.Context, in model.NewProblem) (int64, error) {
 	id, err := s.Repository.CreateProblem(ctx, in)
 	if err == nil {
-		_ = s.redis.Del(ctx, listKey).Err()
+		// Atomic version bump invalidates every cached page and difficulty slice without KEYS scan.
+		_ = s.redis.Incr(ctx, listVerKey).Err()
+		_ = s.redis.Del(ctx, fmt.Sprintf("oj:problem:%d", id)).Err()
 	}
 	return id, err
 }
@@ -97,14 +206,36 @@ func (s *Service) CreateProblem(ctx context.Context, in model.NewProblem) (int64
 func (s *Service) Submission(ctx context.Context, id int64) (model.Submission, error) {
 	key := fmt.Sprintf("oj:submission:%d", id)
 	var sub model.Submission
-	if s.get(ctx, key, &sub) && sub.ID == id && sub.UserID > 0 && model.Terminal(sub.Status) {
-		return sub, nil
+	if hit, notFound := s.getCached(ctx, key, &sub); hit {
+		if notFound {
+			return model.Submission{}, model.ErrNotFound
+		}
+		if sub.ID == id && sub.UserID > 0 && model.Terminal(sub.Status) {
+			return sub, nil
+		}
 	}
-	sub, err := s.Repository.Submission(ctx, id)
-	if err == nil && model.Terminal(sub.Status) {
-		s.put(ctx, key, sub, 2*time.Minute)
-	}
-	return sub, err
+	return s.submissionFlight.Do(key, func() (model.Submission, error) {
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flightTimeout)
+		defer cancel()
+		var cached model.Submission
+		if hit, notFound := s.getCached(dbCtx, key, &cached); hit {
+			if notFound {
+				return model.Submission{}, model.ErrNotFound
+			}
+			if cached.ID == id && cached.UserID > 0 && model.Terminal(cached.Status) {
+				return cached, nil
+			}
+		}
+		got, err := s.Repository.Submission(dbCtx, id)
+		if errors.Is(err, model.ErrNotFound) {
+			s.putNotFound(dbCtx, key)
+			return model.Submission{}, err
+		}
+		if err == nil && model.Terminal(got.Status) {
+			s.put(dbCtx, key, got, s.ttl(submissionBaseTTL))
+		}
+		return got, err
+	})
 }
 
 func (s *Service) Update(ctx context.Context, id int64, result model.Result) (bool, error) {
@@ -145,6 +276,7 @@ func (s *Service) Submit(ctx context.Context, userID int64, key string, in model
 		}
 		return 0, err
 	}
+	_ = s.redis.Del(context.WithoutCancel(ctx), fmt.Sprintf("oj:submission:%d", task.SubmissionID)).Err()
 
 	// Once committed, finish delivery even if the original HTTP client disconnects.
 	delivery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)

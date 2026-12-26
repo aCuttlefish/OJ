@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,18 +16,37 @@ import (
 
 type fakeRepository struct {
 	Repository
-	problem    model.Problem
-	submission model.Submission
-	inserts    int64
-	onInsert   func() error
-	failedID   int64
+	problem         model.Problem
+	problemErr      error
+	submission      model.Submission
+	inserts         int64
+	listCalls       atomic.Int64
+	problemCalls    atomic.Int64
+	submissionCalls atomic.Int64
+	onProblem       func()
+	onInsert        func() error
+	failedID        int64
 }
 
-func (r *fakeRepository) ListProblems(context.Context) ([]model.Summary, error) {
-	return []model.Summary{r.problem.Summary}, nil
+func (r *fakeRepository) ListProblems(_ context.Context, filter model.ProblemFilter) (model.ProblemPage, error) {
+	r.listCalls.Add(1)
+	return model.ProblemPage{
+		Items:      []model.Summary{r.problem.Summary},
+		Total:      1,
+		Page:       filter.Page,
+		PageSize:   filter.PageSize,
+		TotalPages: 1,
+	}, nil
 }
 
 func (r *fakeRepository) Problem(context.Context, int64) (model.Problem, error) {
+	r.problemCalls.Add(1)
+	if r.onProblem != nil {
+		r.onProblem()
+	}
+	if r.problemErr != nil {
+		return model.Problem{}, r.problemErr
+	}
 	return r.problem, nil
 }
 
@@ -34,6 +55,7 @@ func (r *fakeRepository) CreateProblem(context.Context, model.NewProblem) (int64
 }
 
 func (r *fakeRepository) Submission(context.Context, int64) (model.Submission, error) {
+	r.submissionCalls.Add(1)
 	return r.submission, nil
 }
 
@@ -93,9 +115,9 @@ func newTestService(t *testing.T, cache bool) (*Service, *fakeRepository, *fakeP
 func checkReads(t *testing.T, svc *Service, title string, want model.Submission) {
 	t.Helper()
 	ctx := context.Background()
-	list, err := svc.ListProblems(ctx)
-	if err != nil || len(list) != 1 || list[0].Title != title {
-		t.Fatalf("list = %+v, err = %v", list, err)
+	page, err := svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Title != title {
+		t.Fatalf("list = %+v, err = %v", page, err)
 	}
 	p, err := svc.Problem(ctx, 1)
 	if err != nil || p.Title != title {
@@ -107,22 +129,26 @@ func checkReads(t *testing.T, svc *Service, title string, want model.Submission)
 	}
 }
 
+func assertTTLInRange(t *testing.T, server *miniredis.Miniredis, key string, base time.Duration) {
+	t.Helper()
+	got := server.TTL(key)
+	maxTTL := base + base/5
+	if got < base || got > maxTTL {
+		t.Errorf("%s TTL = %s, want within [%s, %s]", key, got, base, maxTTL)
+	}
+}
+
 func TestReadCacheHitsAndExpiry(t *testing.T) {
 	svc, repo, _, server := newTestService(t, true)
 	original := repo.submission
 	checkReads(t, svc, "A+B", original)
-	for key, ttl := range map[string]time.Duration{
-		"oj:problems:list": time.Minute,
-		"oj:problem:1":     5 * time.Minute,
-		"oj:submission:7":  2 * time.Minute,
-	} {
-		if got := server.TTL(key); got != ttl {
-			t.Errorf("%s TTL = %s, want %s", key, got, ttl)
-		}
-	}
+	assertTTLInRange(t, server, "oj:problems:list:v0:p1:s20:d", time.Minute)
+	assertTTLInRange(t, server, "oj:problem:1", 5*time.Minute)
+	assertTTLInRange(t, server, "oj:submission:7", 2*time.Minute)
+
 	repo.problem.Title, repo.submission.Code = "changed", "new code"
 	checkReads(t, svc, "A+B", original)
-	server.FastForward(5 * time.Minute)
+	server.FastForward(6 * time.Minute)
 	checkReads(t, svc, "changed", repo.submission)
 }
 
@@ -157,14 +183,139 @@ func TestSuccessfulWritesInvalidateAffectedKeys(t *testing.T) {
 	svc, repo, _, server := newTestService(t, true)
 	ctx := context.Background()
 	checkReads(t, svc, "A+B", repo.submission)
-	if _, err := svc.CreateProblem(ctx, model.NewProblem{}); err != nil || server.Exists("oj:problems:list") {
-		t.Fatalf("create: err = %v, keys = %v", err, server.Keys())
+	if _, err := svc.CreateProblem(ctx, model.NewProblem{}); err != nil {
+		t.Fatalf("create: err = %v", err)
+	}
+	if ver, err := server.Get(listVerKey); err != nil || ver != "1" {
+		t.Fatalf("list version = %q, err = %v", ver, err)
+	}
+	repo.problem.Title = "updated"
+	if page, err := svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20}); err != nil || page.Items[0].Title != "updated" {
+		t.Fatalf("expected refreshed list after first CreateProblem, got %+v, err=%v", page, err)
 	}
 	updated, err := svc.Update(ctx, 7, model.Result{Status: "AC", PassedCases: 5, TotalCases: 5})
 	if err != nil || !updated || server.Exists("oj:submission:7") || !server.Exists("oj:problem:1") {
 		t.Fatalf("update: updated = %v, err = %v, keys = %v", updated, err, server.Keys())
 	}
-	checkReads(t, svc, "A+B", repo.submission)
+	p, err := svc.Problem(ctx, 1)
+	if err != nil || p.Title != "A+B" {
+		t.Fatalf("problem = %+v, err = %v", p, err)
+	}
+	sub, err := svc.Submission(ctx, 7)
+	if err != nil || sub != repo.submission {
+		t.Fatalf("submission = %+v, want %+v, err = %v", sub, repo.submission, err)
+	}
+}
+
+func TestNotFoundIsCachedToPreventPenetration(t *testing.T) {
+	svc, repo, _, server := newTestService(t, true)
+	ctx := context.Background()
+	repo.problemErr = model.ErrNotFound
+	for i := 0; i < 2; i++ {
+		if _, err := svc.Problem(ctx, 6); !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("attempt %d: err = %v, want ErrNotFound", i, err)
+		}
+	}
+	if got := repo.problemCalls.Load(); got != 1 {
+		t.Fatalf("DB problem calls = %d, want 1", got)
+	}
+	if val, err := server.Get("oj:problem:6"); err != nil || val != notFoundSentinel {
+		t.Fatalf("cached sentinel = %q, err = %v", val, err)
+	}
+	assertTTLInRange(t, server, "oj:problem:6", notFoundBaseTTL)
+
+	// Creating problem #6 clears the negative cache sentinel.
+	repo.problemErr = nil
+	repo.problem.ID = 6
+	if _, err := svc.CreateProblem(ctx, model.NewProblem{}); err != nil {
+		t.Fatal(err)
+	}
+	if server.Exists("oj:problem:6") {
+		t.Fatalf("expected oj:problem:6 sentinel cleared after create")
+	}
+}
+
+func TestConcurrentMissesCoalesceViaSingleflight(t *testing.T) {
+	svc, repo, _, _ := newTestService(t, true)
+	entered := make(chan struct{}, 1)
+	releaseDB := make(chan struct{})
+	repo.onProblem = func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-releaseDB
+	}
+
+	const workers = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := svc.Problem(context.Background(), 1)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if p.Title != "A+B" {
+				errs <- errors.New("unexpected title: " + p.Title)
+			}
+		}()
+	}
+	<-entered
+	time.Sleep(30 * time.Millisecond)
+	close(releaseDB)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent read error: %v", err)
+	}
+	if got := repo.problemCalls.Load(); got != 1 {
+		t.Fatalf("DB problem calls under 20 concurrent misses = %d, want 1", got)
+	}
+}
+
+func TestCreateProblemInvalidatesAllCachedPagesAndDifficulties(t *testing.T) {
+	svc, repo, _, _ := newTestService(t, true)
+	ctx := context.Background()
+	if _, err := svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ListProblems(ctx, model.ProblemFilter{Page: 2, PageSize: 10, Difficulty: "Easy"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := repo.listCalls.Load(); got != 2 {
+		t.Fatalf("initial listCalls = %d, want 2", got)
+	}
+	// Cache hits should not hit DB.
+	_, _ = svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20})
+	_, _ = svc.ListProblems(ctx, model.ProblemFilter{Page: 2, PageSize: 10, Difficulty: "Easy"})
+	if got := repo.listCalls.Load(); got != 2 {
+		t.Fatalf("cached listCalls = %d, want 2", got)
+	}
+	// Creating a problem bumps version -> both slices miss and re-query DB.
+	if _, err := svc.CreateProblem(ctx, model.NewProblem{}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20})
+	_, _ = svc.ListProblems(ctx, model.ProblemFilter{Page: 2, PageSize: 10, Difficulty: "Easy"})
+	if got := repo.listCalls.Load(); got != 4 {
+		t.Fatalf("post-create listCalls = %d, want 4", got)
+	}
+}
+
+func TestKeywordSearchBypassesRedisCache(t *testing.T) {
+	svc, repo, _, server := newTestService(t, true)
+	ctx := context.Background()
+	page, err := svc.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20, Keyword: "Prime"})
+	if err != nil || len(page.Items) != 1 || repo.listCalls.Load() != 1 {
+		t.Fatalf("search = %+v, err = %v, calls = %d", page, err, repo.listCalls.Load())
+	}
+	if keys := server.Keys(); len(keys) != 0 {
+		t.Fatalf("keyword search polluted Redis cache: %v", keys)
+	}
 }
 
 func TestRedisDownBypassesReadsButCannotReserveAnIdempotencyKey(t *testing.T) {

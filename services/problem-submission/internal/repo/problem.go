@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 
 	"oj-microservices/problem-submission/internal/model"
 )
@@ -23,25 +26,71 @@ func lookupError(err error) error {
 	return err
 }
 
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 // Only the internal TestCases query reads hidden inputs and expected outputs.
 const summaryColumns = `id, title, difficulty, time_limit_ms, memory_limit_mb`
 
-func (s *Store) ListProblems(ctx context.Context) ([]model.Summary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM problems ORDER BY id`)
+func (s *Store) ListProblems(ctx context.Context, filter model.ProblemFilter) (model.ProblemPage, error) {
+	out := model.ProblemPage{Items: []model.Summary{}, Page: filter.Page, PageSize: filter.PageSize}
+	if filter.Page < 1 || filter.PageSize < 1 {
+		return out, errors.New("invalid pagination")
+	}
+
+	var conds []string
+	var args []any
+	if filter.Difficulty != "" {
+		args = append(args, filter.Difficulty)
+		conds = append(conds, fmt.Sprintf("difficulty = $%d", len(args)))
+	}
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		pattern := "%" + escapeLike(strings.ToLower(kw)) + "%"
+		numStr := strings.TrimPrefix(kw, "#")
+		if idVal, err := strconv.ParseUint(numStr, 10, 63); err == nil && idVal > 0 {
+			args = append(args, int64(idVal), pattern)
+			conds = append(conds, fmt.Sprintf(`(id = $%d OR LOWER(title) LIKE $%d ESCAPE '\')`, len(args)-1, len(args)))
+		} else {
+			args = append(args, pattern)
+			conds = append(conds, fmt.Sprintf(`LOWER(title) LIKE $%d ESCAPE '\'`, len(args)))
+		}
+	}
+
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM problems`+where, args...).Scan(&out.Total); err != nil {
+		return out, err
+	}
+	if out.Total > 0 {
+		out.TotalPages = int((out.Total + int64(filter.PageSize) - 1) / int64(filter.PageSize))
+	}
+	// Compare page numbers before multiplying to avoid overflowing the offset.
+	if out.Total == 0 || int64(filter.Page-1) > (out.Total-1)/int64(filter.PageSize) {
+		return out, nil
+	}
+
+	offset := int64(filter.Page-1) * int64(filter.PageSize)
+	queryArgs := append(append([]any{}, args...), filter.PageSize, offset)
+	query := fmt.Sprintf(`SELECT %s FROM problems%s ORDER BY id ASC LIMIT $%d OFFSET $%d`,
+		summaryColumns, where, len(args)+1, len(args)+2)
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer rows.Close()
 
-	items := make([]model.Summary, 0)
 	for rows.Next() {
 		var p model.Summary
 		if err := rows.Scan(&p.ID, &p.Title, &p.Difficulty, &p.TimeLimitMS, &p.MemoryLimitMB); err != nil {
-			return nil, err
+			return out, err
 		}
-		items = append(items, p)
+		out.Items = append(out.Items, p)
 	}
-	return items, rows.Err()
+	return out, rows.Err()
 }
 
 func (s *Store) Problem(ctx context.Context, id int64) (model.Problem, error) {

@@ -35,19 +35,65 @@ func TestPublicQueriesOnlyReadPublicFields(t *testing.T) {
 	s, mock := mockStore(t)
 	ctx := context.Background()
 	const cols = "id, title, difficulty, time_limit_ms, memory_limit_mb"
-	mock.ExpectQuery("^SELECT " + cols + " FROM problems ORDER BY id$").
+	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM problems$`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("^SELECT " + cols + ` FROM problems ORDER BY id ASC LIMIT \$1 OFFSET \$2$`).
+		WithArgs(20, 0).
 		WillReturnRows(sqlmock.NewRows(strings.Split(cols, ", ")).AddRow(1, "A+B", "Easy", 2000, 256))
-	items, err := s.ListProblems(ctx)
-	if err != nil || len(items) != 1 || items[0].Title != "A+B" {
-		t.Fatalf("list = %+v, err = %v", items, err)
+	page, err := s.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20})
+	if err != nil || page.Total != 1 || page.TotalPages != 1 || page.Page != 1 || page.PageSize != 20 ||
+		len(page.Items) != 1 || page.Items[0].Title != "A+B" {
+		t.Fatalf("list = %+v, err = %v", page, err)
 	}
 	const detail = cols + ", description, input_desc, output_desc, sample_cases_json"
 	mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT "+detail+" FROM problems WHERE id = $1") + "$").
 		WithArgs(1).WillReturnRows(sqlmock.NewRows(strings.Split(detail, ", ")).
 		AddRow(1, "A+B", "Easy", 2000, 256, "求和", "a b", "sum", `[{"input":"1 2\n","output":"3\n"}]`))
 	p, err := s.Problem(ctx, 1)
-	if err != nil || p.Summary != items[0] || len(p.Samples) != 1 || p.Samples[0].Output != "3\n" {
+	if err != nil || p.Summary != page.Items[0] || len(p.Samples) != 1 || p.Samples[0].Output != "3\n" {
 		t.Fatalf("problem = %+v, err = %v", p, err)
+	}
+}
+
+func TestListProblemsFiltersSearchAndEscapesWildcards(t *testing.T) {
+	s, mock := mockStore(t)
+	ctx := context.Background()
+	const cols = "id, title, difficulty, time_limit_ms, memory_limit_mb"
+
+	// Difficulty + text keyword with % and _ wildcards escaped.
+	whereText := ` WHERE difficulty = $1 AND LOWER(title) LIKE $2 ESCAPE '\'`
+	mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT COUNT(*) FROM problems"+whereText) + "$").
+		WithArgs("Medium", `%a\_b\%c%`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(25))
+	mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT "+cols+" FROM problems"+whereText+" ORDER BY id ASC LIMIT $3 OFFSET $4") + "$").
+		WithArgs("Medium", `%a\_b\%c%`, 10, 10).
+		WillReturnRows(sqlmock.NewRows(strings.Split(cols, ", ")).AddRow(12, "a_b%c", "Medium", 2000, 256))
+	page, err := s.ListProblems(ctx, model.ProblemFilter{Page: 2, PageSize: 10, Difficulty: "Medium", Keyword: "A_b%C"})
+	if err != nil || page.Total != 25 || page.TotalPages != 3 || len(page.Items) != 1 || page.Items[0].ID != 12 {
+		t.Fatalf("text filter = %+v, err = %v", page, err)
+	}
+
+	// Numeric keyword ("#5" and "5") matches either exact id or title substring.
+	whereNum := ` WHERE (id = $1 OR LOWER(title) LIKE $2 ESCAPE '\')`
+	for _, kw := range []string{"#5", "5"} {
+		mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT COUNT(*) FROM problems"+whereNum) + "$").
+			WithArgs(int64(5), "%"+kw+"%").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery("^" + regexp.QuoteMeta("SELECT "+cols+" FROM problems"+whereNum+" ORDER BY id ASC LIMIT $3 OFFSET $4") + "$").
+			WithArgs(int64(5), "%"+kw+"%", 20, 0).
+			WillReturnRows(sqlmock.NewRows(strings.Split(cols, ", ")).AddRow(5, "Count Primes", "Medium", 1000, 128))
+		got, err := s.ListProblems(ctx, model.ProblemFilter{Page: 1, PageSize: 20, Keyword: kw})
+		if err != nil || got.Total != 1 || len(got.Items) != 1 || got.Items[0].ID != 5 {
+			t.Fatalf("numeric keyword %q = %+v, err = %v", kw, got, err)
+		}
+	}
+
+	// Page past end skips SELECT data query and returns empty slice with accurate metadata.
+	mock.ExpectQuery(`^SELECT COUNT\(\*\) FROM problems$`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	empty, err := s.ListProblems(ctx, model.ProblemFilter{Page: 3, PageSize: 2})
+	if err != nil || empty.Total != 3 || empty.TotalPages != 2 || empty.Items == nil || len(empty.Items) != 0 {
+		t.Fatalf("empty page = %+v, err = %v", empty, err)
 	}
 }
 

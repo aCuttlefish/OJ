@@ -27,6 +27,7 @@ const (
 
 type stub struct {
 	created                         model.NewProblem
+	filter                          model.ProblemFilter
 	submitted                       model.Submit
 	key                             string
 	userID, problemID, submissionID int64
@@ -35,8 +36,15 @@ type stub struct {
 	err                             error
 }
 
-func (s *stub) ListProblems(context.Context) ([]model.Summary, error) {
-	return []model.Summary{{ID: 1, Title: "Sum"}}, s.err
+func (s *stub) ListProblems(_ context.Context, f model.ProblemFilter) (model.ProblemPage, error) {
+	s.filter = f
+	return model.ProblemPage{
+		Items:      []model.Summary{{ID: 1, Title: "Sum"}},
+		Total:      1,
+		Page:       f.Page,
+		PageSize:   f.PageSize,
+		TotalPages: 1,
+	}, s.err
 }
 
 func (s *stub) Problem(_ context.Context, id int64) (model.Problem, error) {
@@ -142,6 +150,29 @@ func TestProblemVisibility(t *testing.T) {
 	request(t, r, "GET", problems+"/0", "", nil, 400, 40001)
 	s.err = fmt.Errorf("problem: %w", model.ErrNotFound)
 	request(t, r, "GET", problems+"/9", "", nil, 404, 40401)
+}
+
+func TestListProblemsPaginationAndSearch(t *testing.T) {
+	s := &stub{}
+	r := router(s)
+
+	data := request(t, r, "GET", problems, "", nil, 200, 0)
+	if s.filter != (model.ProblemFilter{Page: 1, PageSize: 20}) ||
+		!strings.Contains(data, `"total":1`) || !strings.Contains(data, `"total_pages":1`) ||
+		!strings.Contains(data, `"page":1`) || !strings.Contains(data, `"page_size":20`) {
+		t.Fatalf("defaults: filter=%+v data=%s", s.filter, data)
+	}
+
+	request(t, r, "GET", problems+"?page=2&page_size=200&difficulty=Medium&keyword=+Two+", "", nil, 200, 0)
+	want := model.ProblemFilter{Page: 2, PageSize: 100, Difficulty: "Medium", Keyword: "Two"}
+	if s.filter != want {
+		t.Fatalf("params: got %+v, want %+v", s.filter, want)
+	}
+
+	tooLong := strings.Repeat("a", 101)
+	for _, query := range []string{"page=0", "page_size=-1", "difficulty=easy", "keyword=" + tooLong} {
+		request(t, r, "GET", problems+"?"+query, "", nil, 400, 40001)
+	}
 }
 
 func TestUserAuthenticationPrecedesValidation(t *testing.T) {

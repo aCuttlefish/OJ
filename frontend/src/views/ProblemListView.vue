@@ -4,16 +4,16 @@
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <h2 style="margin:0;font-size:20px">算法题库</h2>
-          <span class="badge" style="background:#e0e7ff;color:#3730a3">共 {{ problems.length }} 题</span>
+          <span class="badge" style="background:#e0e7ff;color:#3730a3">共 {{ bankTotal }} 题</span>
           <span v-if="currentUser" class="badge" style="background:#dcfce7;color:#15803d">
-            已通过 {{ solvedCount }} / {{ problems.length }} 题
+            已通过 {{ solvedCount }} / {{ bankTotal }} 题
           </span>
         </div>
       </div>
 
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <template v-if="isAdmin">
-          <button class="btn" @click="showBatch = true">批量导入</button>
+          <button class="btn" @click="openBatchImport">批量导入</button>
           <button class="btn btn-primary" @click="showCreate = true">+ 新建题目</button>
         </template>
         <button class="btn" @click="load">刷新</button>
@@ -64,7 +64,7 @@
 
     <div v-if="errorMsg" class="alert-error">{{ errorMsg }}</div>
     <div v-else-if="loading" style="color:var(--muted);padding:20px 0">加载题目列表中...</div>
-    <div v-else-if="filteredProblems.length === 0" style="color:var(--muted);padding:20px 0">
+    <div v-else-if="displayTotal === 0" style="color:var(--muted);padding:20px 0">
       未找到符合筛选条件的题目
     </div>
     <table v-else style="width:100%;border-collapse:collapse;font-size:14px">
@@ -113,23 +113,23 @@
 
     <!-- 分页栏 -->
     <div
-      v-if="filteredProblems.length > 0"
+      v-if="displayTotal > 0"
       style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap;font-size:13px"
     >
       <div style="display:flex;align-items:center;gap:8px;color:var(--muted)">
-        <span>共 {{ filteredProblems.length }} 题</span>
+        <span>共 {{ displayTotal }} 题</span>
         <select v-model.number="pageSize" class="status-select" style="padding:3px 8px;font-size:12.5px">
           <option :value="20">每页 20 题</option>
           <option :value="50">每页 50 题</option>
-          <option :value="9999">显示全部</option>
+          <option :value="100">每页 100 题</option>
         </select>
       </div>
       <div v-if="totalPages > 1" style="display:flex;align-items:center;gap:8px">
-        <button type="button" class="btn btn-sm" :disabled="currentPage <= 1" @click="currentPage -= 1">
+        <button type="button" class="btn btn-sm" :disabled="currentPage <= 1" @click="goPage(currentPage - 1)">
           上一页
         </button>
         <span>第 {{ currentPage }} / {{ totalPages }} 页</span>
-        <button type="button" class="btn btn-sm" :disabled="currentPage >= totalPages" @click="currentPage += 1">
+        <button type="button" class="btn btn-sm" :disabled="currentPage >= totalPages" @click="goPage(currentPage + 1)">
           下一页
         </button>
       </div>
@@ -143,7 +143,7 @@
 
     <BatchImportModal
       v-if="showBatch"
-      :existing-titles="problems.map((p) => p.title)"
+      :existing-titles="allTitles"
       @close="showBatch = false"
       @imported="onBatchImported"
     />
@@ -151,8 +151,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { fetchProblems, fetchSubmissions } from '../api/client'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { fetchProblems, fetchProblemsPage, fetchSubmissions } from '../api/client'
 import BatchImportModal from '../components/BatchImportModal.vue'
 import CreateProblemModal from '../components/CreateProblemModal.vue'
 import { isInDefaultTodo, toggleDefaultTodo } from '../utils/todoStore'
@@ -163,6 +163,10 @@ const props = defineProps({
 })
 
 const problems = ref([])
+const allTitles = ref([])
+const bankTotal = ref(0)
+const serverTotal = ref(0)
+const serverTotalPages = ref(1)
 const solvedMap = ref({})
 const loading = ref(true)
 const errorMsg = ref('')
@@ -177,6 +181,9 @@ const pageSize = ref(20)
 const showCreate = ref(false)
 const showBatch = ref(false)
 
+let requestSeq = 0
+let debounceTimer = null
+
 const difficulties = [
   { label: '全部', value: 'ALL' },
   { label: 'Easy', value: 'Easy' },
@@ -186,17 +193,23 @@ const difficulties = [
 
 const isAdmin = computed(() => Boolean(props.currentUser && props.currentUser.role === 'admin'))
 
+const hasClientFilter = computed(() => (
+  selectedCategory.value !== 'ALL'
+  || (Boolean(props.currentUser) && selectedStatus.value !== 'ALL')
+  || onlyTodo.value
+))
+
 function statusOf(problemId) {
   return solvedMap.value[String(problemId)] || 'TODO'
 }
 
-const solvedCount = computed(() => problems.value.filter((p) => statusOf(p.id) === 'AC').length)
+const solvedCount = computed(() => (
+  Object.values(solvedMap.value).filter((st) => st === 'AC').length
+))
 
-const filteredProblems = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
+const clientFilteredProblems = computed(() => {
+  if (!hasClientFilter.value) return problems.value
   return problems.value.filter((p) => {
-    const matchDiff = selectedDifficulty.value === 'ALL' || p.difficulty === selectedDifficulty.value
-    const matchKw = !kw || String(p.id).includes(kw) || (p.title || '').toLowerCase().includes(kw)
     const matchStatus = !props.currentUser || selectedStatus.value === 'ALL' || statusOf(p.id) === selectedStatus.value
     const matchTodo = !onlyTodo.value || isInDefaultTodo(p.id)
     let matchCat = true
@@ -205,20 +218,36 @@ const filteredProblems = computed(() => {
     } else if (selectedCategory.value !== 'ALL') {
       matchCat = getCategoryForProblem(p) === selectedCategory.value
     }
-    return matchDiff && matchKw && matchStatus && matchTodo && matchCat
+    return matchStatus && matchTodo && matchCat
   })
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredProblems.value.length / pageSize.value)))
+const displayTotal = computed(() => (
+  hasClientFilter.value ? clientFilteredProblems.value.length : serverTotal.value
+))
+
+const totalPages = computed(() => {
+  if (!hasClientFilter.value) {
+    return Math.max(1, serverTotalPages.value)
+  }
+  return Math.max(1, Math.ceil(clientFilteredProblems.value.length / pageSize.value))
+})
 
 const pagedProblems = computed(() => {
+  if (!hasClientFilter.value) {
+    return problems.value
+  }
   const start = (currentPage.value - 1) * pageSize.value
-  return filteredProblems.value.slice(start, start + pageSize.value)
+  return clientFilteredProblems.value.slice(start, start + pageSize.value)
 })
 
-watch([keyword, selectedDifficulty, selectedCategory, selectedStatus, onlyTodo, pageSize], () => {
-  currentPage.value = 1
-})
+function goPage(nextPage) {
+  if (nextPage < 1 || nextPage > totalPages.value || nextPage === currentPage.value) return
+  currentPage.value = nextPage
+  if (!hasClientFilter.value) {
+    loadProblems()
+  }
+}
 
 async function loadSolvedStatus() {
   if (!props.currentUser) {
@@ -242,17 +271,60 @@ async function loadSolvedStatus() {
   }
 }
 
-async function load() {
+async function loadProblems() {
+  const seq = ++requestSeq
   loading.value = true
   errorMsg.value = ''
+  const kw = keyword.value.trim()
+  const diff = selectedDifficulty.value === 'ALL' ? '' : selectedDifficulty.value
   try {
-    problems.value = await fetchProblems()
-    await loadSolvedStatus()
+    if (!hasClientFilter.value) {
+      const res = await fetchProblemsPage({
+        page: currentPage.value,
+        pageSize: pageSize.value,
+        keyword: kw,
+        difficulty: diff,
+      })
+      if (seq !== requestSeq) return
+      problems.value = res.items
+      serverTotal.value = res.total
+      serverTotalPages.value = Math.max(1, res.total_pages)
+      if (!kw && !diff) {
+        bankTotal.value = res.total
+      }
+    } else {
+      const list = await fetchProblems({ keyword: kw, difficulty: diff })
+      if (seq !== requestSeq) return
+      problems.value = list
+      if (!kw && !diff) {
+        bankTotal.value = list.length
+        allTitles.value = list.map((p) => p.title)
+      }
+    }
   } catch (err) {
+    if (seq !== requestSeq) return
     errorMsg.value = err.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+    }
   }
+}
+
+async function load() {
+  await Promise.all([loadProblems(), loadSolvedStatus()])
+}
+
+async function openBatchImport() {
+  if (allTitles.value.length === 0) {
+    try {
+      const list = await fetchProblems()
+      allTitles.value = list.map((p) => p.title)
+    } catch {
+      allTitles.value = problems.value.map((p) => p.title)
+    }
+  }
+  showBatch.value = true
 }
 
 function showSuccess(msg) {
@@ -264,14 +336,29 @@ function showSuccess(msg) {
 
 async function onCreated(id) {
   showCreate.value = false
+  allTitles.value = []
   await load()
   showSuccess(`题目 #${id} 发布成功`)
 }
 
 async function onBatchImported({ success, failed }) {
+  allTitles.value = []
   await load()
   showSuccess(`批量导入完成：成功 ${success} 题` + (failed ? `，失败 ${failed} 题` : ''))
 }
+
+watch(keyword, () => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    currentPage.value = 1
+    loadProblems()
+  }, 250)
+})
+
+watch([selectedDifficulty, selectedCategory, selectedStatus, onlyTodo, pageSize], () => {
+  currentPage.value = 1
+  loadProblems()
+})
 
 watch(() => props.currentUser, (u) => {
   if (u) loadSolvedStatus()
@@ -279,6 +366,10 @@ watch(() => props.currentUser, (u) => {
     solvedMap.value = {}
     selectedStatus.value = 'ALL'
   }
+})
+
+onBeforeUnmount(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
 })
 
 onMounted(() => {

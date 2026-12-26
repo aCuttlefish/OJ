@@ -80,9 +80,34 @@ export async function fetchMe() {
   return user
 }
 
-export async function fetchProblems() {
-  const data = await request('/problems')
-  return data.items || []
+export async function fetchProblemsPage({ page = 1, pageSize = 20, keyword = '', difficulty = '' } = {}) {
+  const params = new URLSearchParams()
+  params.set('page', String(page))
+  params.set('page_size', String(pageSize))
+  if (keyword && keyword.trim()) params.set('keyword', keyword.trim())
+  if (difficulty && difficulty !== 'ALL') params.set('difficulty', difficulty)
+  const data = await request(`/problems?${params.toString()}`)
+  const items = data.items || []
+  const total = data.total ?? items.length
+  const resolvedPageSize = data.page_size ?? pageSize
+  const totalPages = data.total_pages ?? (total > 0 ? Math.ceil(total / resolvedPageSize) : 0)
+  return {
+    items,
+    total,
+    page: data.page ?? page,
+    page_size: resolvedPageSize,
+    total_pages: totalPages,
+  }
+}
+
+export async function fetchProblems({ keyword = '', difficulty = '' } = {}) {
+  const first = await fetchProblemsPage({ page: 1, pageSize: 100, keyword, difficulty })
+  const items = [...first.items]
+  for (let p = 2; p <= first.total_pages; p += 1) {
+    const next = await fetchProblemsPage({ page: p, pageSize: 100, keyword, difficulty })
+    items.push(...next.items)
+  }
+  return items
 }
 
 export async function fetchProblem(id) {
