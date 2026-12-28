@@ -1,33 +1,111 @@
 # 05 Docker 容器化部署
 
-我们把 OJ 拆成五个可以单独构建的应用。前端、网关、题库与提交服务、AI 调试助手部署在华为云 ECS-1，判题服务部署在 ECS-2。两台主机使用同一份项目源码，各自在本机构建需要的镜像。
+我们将 OJ 系统拆分为五个可以独立构建、运行和更新的容器应用：`frontend`、`gateway-auth`、`problem-submission`、`ai-agent` 部署在华为云 ECS-1，`judge-worker` 部署在 ECS-2。本文按 2026 年 12 月 28 日晚间的真实操作顺序，记录我们如何从源码完成打包、Dockerfile 封装、镜像构建、镜像发布回读校验以及 Compose 编排启动。
 
-## 1. 打包前端、后端和部署文件
+云端双节点的环境分工、跨节点通信、手动扩容与公网验证见 [08 华为云双节点部署](08-华为云双节点部署.md)。
 
-我们从 [`d3c758d2` 版本](https://github.com/aCuttlefish/OJ/tree/d3c758d2ead995197b43a67e885e399c7384cd46)重新打包，生成 `oj-d3c758d2.tar`。包里有 31 个前端文件、98 个后端文件和 9 个部署文件，包含五份 Dockerfile 和三份 Compose 编排。服务器上的运行配置单独保留，密钥和 `.env` 不随源码分发。
+---
 
-![在本地终端打包项目，查看归档清单并逐项校验解压结果](部署实拍/22-部署源码打包与校验.png)
+## 1. 项目源码打包
 
-**图 1　部署包生成与校验。** 12 月 28 日 20:54，我们将归档解压到空目录，再按文件路径与原源码逐一比对。图末的 `138 OK` 表示全部文件内容一致。整包的 SHA-256 以 `62d80f96b99e` 开头，可用于核对传到两台主机的是否为同一份文件。[打包程序](../deploy/release/pack.py)
+我们先在 VS Code 中核对了项目目录、`services/` 下的四个后端微服务、`frontend/` 前端工程、五份 `Dockerfile` 和三份 Docker Compose 编排文件。
 
-## 2. 从源码生成五个镜像
+![VS Code 中打开的工程目录与核心业务编排文件 docker-compose.app.yml](部署实拍/23-IDE工程目录与Compose配置.png)
 
-第一次上云时，我们把工程放在两台主机的 `/opt/oj-microservices` 目录，在启动编排时用 `--build` 就地构建。下面按实际部署位置列出每个镜像如何生成，以及容器启动后运行的程序。
+随后在终端执行 [pack.py](../deploy/release/pack.py) 对固定源码快照（`d3c758d2`）进行打包。该打包程序只收录源码、Dockerfile、SQL、Nginx/Prometheus 配置与 Compose 文件，排除 `.env`、私钥、依赖目录与本地临时文件。
 
-| 节点 | 镜像与构建文件 | 从源码到容器 |
-| --- | --- | --- |
-| ECS-1 | [frontend](../frontend/Dockerfile) | Node 20 执行 `npm run build`，把生成的 `dist` 复制到 Nginx，提供页面并转发接口请求。 |
-| ECS-1 | [gateway-auth](../services/gateway-auth/Dockerfile) | 用 Go 1.22 编译网关，把可执行文件复制到 Alpine，启动后监听 8080。 |
-| ECS-1 | [problem-submission](../services/problem-submission/Dockerfile) | 单独编译题库与提交服务，在 Alpine 中以普通用户运行，监听 8081。 |
-| ECS-1 | [ai-agent](../services/ai-agent/Dockerfile) | 在 Python 3.11 中安装依赖、复制应用，由 Uvicorn 在 8082 启动调试助手。 |
-| ECS-2 | [judge-worker](../services/judge-worker/Dockerfile) | 安装 Python、`g++` 和 `prlimit`。多个副本使用同一个镜像，分别在容器内监听 8083。 |
+```bash
+python deploy/release/pack.py
+```
 
-网关和题库在构建阶段就完成了编译，运行镜像里无需保留 Go 编译器。判题服务收到学生提交后还要现场编译 C++ 程序，所以我们将 `g++` 一起装进判题镜像。
+实际生成 `oj-d3c758d2.tar`（共 **138** 个文件，**1,505,280** 字节），SHA-256 为 `62d80f96b99e00a894096afa8bbb243c874d6fbbb1dd45033b4e0026d96401d2`。两台云主机在接收后均会按同一摘要校验文件完整性。
 
-## 3. 用 Compose 启动服务
+![终端核对五份 Dockerfile、三份编排文件并执行 pack.py 完成打包与 SHA-256 校验](部署实拍/25-源码打包与摘要校验.png)
 
-ECS-1 先通过[基础设施编排](../deploy/docker-compose.infra.yml)启动 openGauss、Redis、RabbitMQ 和 Nacos。首次初始化时，openGauss 5.0.0 不支持 `accept_empty_str` 设置，数据库容器反复重启。提交表又需要保留空字符串，我们在[初始化脚本](../deploy/sql/bootstrap_opengauss.sh)中跳过该设置，并创建 PG 兼容的业务库。健康检查使用业务账号查询 `problems` 表，确保题库已经可以读取。
+---
 
-随后我们在 ECS-1 合并[应用编排](../deploy/docker-compose.app.yml)，启动四个应用和监控组件，将本机判题副本数设为 0。ECS-2 使用[判题节点编排](../deploy/docker-compose.judge-node.yml)启动两个判题副本，由同一个 Nginx 代理接收试跑请求。两台主机的启动命令、服务注册和公网访问结果见 [08 华为云双节点部署](08-华为云双节点部署.md)。
+## 2. 微服务 Dockerfile 设计与封装
 
-本组的[双节点更新脚本](../deploy/release/README.md)将镜像构建与应用切换分成两步。两台主机都构建成功后，才按原有编排替换应用容器。课程录屏中另行演示的[本地镜像推送与回读](evidence/local-20261228/docker/README.md)在隔离环境中完成，云主机直接使用各自构建的镜像。
+五个自研应用各自维护独立的 `Dockerfile`，通过多阶段构建或最小基础镜像控制体积，并统一以非 root 用户运行。
+
+| 节点 | 服务与 Dockerfile | 基础镜像与封装方式 | 运行用户与端口 | 实测镜像体积 |
+| :--- | :--- | :--- | :--- | ---: |
+| ECS-1 | [frontend](../frontend/Dockerfile) | `node:20-alpine` 构建 `dist`，再复制到 `nginx:1.25-alpine` 托管页面与代理 `/api/` | Nginx（`:80`） | `76.0 MB` |
+| ECS-1 | [gateway-auth](../services/gateway-auth/Dockerfile) | `golang:1.22-alpine` 静态编译，复制到 `alpine:3.19` | `ojgw`（`:8080`） | `45.2 MB` |
+| ECS-1 | [problem-submission](../services/problem-submission/Dockerfile) | `golang:1.22-alpine` 静态编译（`-trimpath -ldflags="-s -w"`），复制到 `alpine:3.19` | `oj`（`:8081`） | `39.5 MB` |
+| ECS-1 | [ai-agent](../services/ai-agent/Dockerfile) | `python:3.11-slim`，先装 `requirements.txt` 再拷 `app/`（排除 `tests/`） | `appuser`（`:8082`） | `237 MB` |
+| ECS-2 | [judge-worker](../services/judge-worker/Dockerfile) | `python:3.11-slim` 安装 `g++` 与 `util-linux`（`prlimit`），再装 Python 依赖 | `ojjudge`（仅 `expose 8083`） | `577 MB` |
+
+下图为 VS Code 中打开的 `services/judge-worker/Dockerfile`，可以看到我们显式安装了 `g++` 和 `prlimit` 用于 C++ 编译与资源限制，并在末尾切换为非 root 用户 `ojjudge`。
+
+![VS Code 中查看 judge-worker 的 Dockerfile 封装内容](部署实拍/24-IDE判题镜像Dockerfile.png)
+
+---
+
+## 3. Docker 镜像构建
+
+将部署包 `oj-d3c758d2.tar` 与 [node.sh](../deploy/release/node.sh) 上传到两台云主机并完成校验解压后（详见 [08 华为云双节点部署](08-华为云双节点部署.md)），我们分别在两台节点使用本次发布标签 `ojra4854d444c59` 执行真实镜像构建。
+
+构建过程中遇到了两个国内网络超时问题，我们按实际原因做了针对性处理：
+- **PyPI 超时**：`node.sh` 默认使用空的 `build.env`，`ai-agent` 走清华源读取超时。我们在两台主机的 `build.env` 中写入华为云 PyPI 镜像（`https://mirrors.huaweicloud.com/repository/pypi/simple`）与 `GOPROXY=https://goproxy.cn,direct`。
+- **npm 超时**：`frontend/Dockerfile` 的 `RUN npm install` 访问默认 `registry.npmjs.org` 超时。为不改动仓库基准源码摘要，我们在 ECS-1 的本次解压目录中临时追加 `--registry=https://registry.npmmirror.com`，顺利完成构建。
+
+在 ECS-1 上执行 `bash node.sh 1 build` 后，四个业务镜像全部构建成功：
+
+![ECS-1 实际构建 gateway-auth、problem-submission、ai-agent、frontend 镜像并查看 docker images](部署实拍/28-ECS1四服务镜像构建.png)
+
+在 ECS-2 上执行 `bash node.sh 2 build` 后，`judge-worker` 镜像构建成功（`577 MB`）：
+
+![ECS-2 实际构建 judge-worker 判题镜像并查看 docker images](部署实拍/29-ECS2判题镜像构建.png)
+
+---
+
+## 4. 镜像发布与验证
+
+为实际验证 Docker 镜像的发布、仓库存储与拉取回读流程，我们在 ECS-1 上启动了一个临时的本地私有镜像仓库 `registry:2`（仅绑定 `127.0.0.1:5000`），**没有使用或虚构华为云 SWR 推送**。
+
+1. 启动 `registry:2` 后，将刚构建的 `gateway-auth`、`problem-submission`、`ai-agent`、`frontend` 四个镜像打标签为 `127.0.0.1:5000/oj/<service>:ojra4854d444c59` 并全部 `docker push`，通过 `GET /v2/_catalog` 确认四个仓库均已写入。
+
+![在 ECS-1 启动本地 registry:2，推送四个应用镜像并查询仓库目录清单](部署实拍/30-本地Registry镜像推送.png)
+
+2. 随后对 `127.0.0.1:5000/oj/problem-submission:ojra4854d444c59` 执行 `docker rmi` 移除标签，再执行 `docker pull` 从本地仓库回读，逐位比对 `Built ID` 与 `Pulled ID`（均为 `sha256:0a99510feab33b7794d671730220c345d2e347fc063df9cc987743b1a28ce9f4`），核验一致后立即删除临时标签和 `oj-registry` 容器。
+
+![删除本地镜像标签后从本地仓库拉取回读，核验 Built ID 与 Pulled ID 完全一致并清理临时仓库](部署实拍/31-镜像回读与摘要核验.png)
+
+---
+
+## 5. Docker Compose 容器编排
+
+我们通过三份 Compose 文件划分不同职责：
+
+| 编排文件 | 运行节点 | 包含组件 | 关键配置 |
+| :--- | :--- | :--- | :--- |
+| [docker-compose.infra.yml](../deploy/docker-compose.infra.yml) | ECS-1 | `opengauss`、`redis`、`rabbitmq`、`nacos` | 配置持久化数据卷与健康检查；openGauss 限制 `mem_limit: 3g`、`shared_buffers: 256MB` |
+| [docker-compose.app.yml](../deploy/docker-compose.app.yml) | ECS-1 | `frontend`、`gateway-auth`、`problem-submission`、`ai-agent`、`prometheus`、`grafana` | 按最小权限逐项注入环境变量，不向 `judge-worker` 传入数据库密码与 API Key |
+| [docker-compose.judge-node.yml](../deploy/docker-compose.judge-node.yml) | ECS-2 | `judge-worker` × N、`judge-lb` | `judge-worker` 仅 `expose: ["8083"]`、`mem_limit: 512m`、`pids_limit: 128`、`no-new-privileges:true` |
+
+核心启动命令如下（应用更新时通过 `node.sh` 只重建应用容器，不执行 `down -v`，保留已有数据库、题库与提交记录）：
+
+```bash
+# ECS-1：启动基础设施并部署业务与监控（判题副本数设 0）
+docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml \
+  --env-file .env up -d --build --scale judge-worker=0
+
+# ECS-2：启动判题副本与内网负载均衡
+docker compose -f deploy/docker-compose.judge-node.yml \
+  --env-file .env up -d --build --scale judge-worker=2
+```
+
+---
+
+## 6. 容器启动与运行结果
+
+在两台主机分别执行 `bash node.sh 1 apply` 与 `bash node.sh 2 apply` 完成本次镜像切换后，所有新容器均按最新构建的镜像 ID 启动，基础设施容器与数据卷保持 `Up 4 days (healthy)` 未被重建。
+
+- **ECS-1**：10 个容器正常运行，`gateway-auth`（`:8080`）、`problem-submission`（`:8081`）、`ai-agent`（`:8082`）健康检查均为 `ok`，通过 `http://127.0.0.1:80/api/v1/problems` 正常返回 106 道题目。
+- **ECS-2**：2 个 `judge-worker` 副本与 1 个 `oj-judge-lb` 正常运行，跨节点访问 `192.168.4.73:8083/health` 返回 `200 ok`。
+
+![ECS-1 与 ECS-2 更新后的容器状态、镜像 ID 与四服务健康检查结果](部署实拍/34-双节点容器与健康检查.png)
+
+> 注：此前另在本地隔离环境中做过一次单服务镜像构建与回读实验，原始记录保留在 [docs/evidence/local-20261228/docker/](evidence/local-20261228/docker/README.md)，与本文记录的华为云双节点操作相互独立。
