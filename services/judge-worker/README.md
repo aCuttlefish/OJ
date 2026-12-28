@@ -12,7 +12,7 @@
   - 编译与运行阶段均使用最小环境变量白名单（`PATH`、`HOME`、`TMPDIR`），不向子进程泄露容器环境变量；
   - 禁用多线程下易死锁的 `preexec_fn`，改用 Linux `prlimit` 施加 `--cpu`、`--as`、`--fsize` 限制（编译与运行阶段分离配额）；
   - 输出重定向至临时文件，比对阶段读取最多 1MB，展示字段截断至 64KB、失败用例字段截断至 500 字符；
-  - 使用 `os.wait4` 采集单次 `ru_maxrss`，结合 `MemoryError` / `std::bad_alloc` 判定 `MLE`；wall-clock 超时通过 `os.killpg` 强杀整个进程组。
+  - 使用 `os.wait4` 采集单次 `ru_maxrss`，结合 `MemoryError` / `std::bad_alloc` 判定 `MLE`；wall-clock 超时通过 `os.killpg` 强制终止（SIGKILL）整个进程组。
 - **异步消费与并发控制**：消费 `oj.judge.exchange` -> `oj.judge.queue`（`routing_key=judge.task`），固定 `prefetch_count=1` + Manual Ack；临时故障首次 `nack(requeue=True)`，重投仍失败则丢弃防死循环。MQ 消费与 HTTP `dry-run` 共享 `Semaphore(JUDGE_CONCURRENCY)` 信号量，防止并发编译导致 OOM。
 - **内部试运行接口**：`POST /internal/v1/judge/dry-run`（需 `X-Internal-Token`），供 `ai-agent` 沙箱验证修复代码或边界用例；无论代码判题结论如何，均返回 HTTP `200` + `code: 0`，实际状态在 `data.status`。
 - **服务治理与监控**：支持 Nacos HTTP v1 注册、5s 心跳（`20404` 自动重注册）与 `static` 模式回退；暴露 `/health` 与 `/metrics`（含 `oj_judge_tasks_total{status=...}`）。
@@ -33,7 +33,7 @@ services/judge-worker/
 │   ├── clients.py               # problem-submission 内部客户端与地址解析
 │   ├── sandbox/
 │   │   ├── comparator.py        # 逐行 rstrip 输出比对与长度截断
-│   │   └── runner.py            # 编译、prlimit 执行、os.wait4 测量与超时强杀
+│   │   └── runner.py            # 编译、prlimit 执行、os.wait4 测量与超时终止
 │   └── worker/
 │       ├── processor.py         # 判题状态机（JUDGING -> 拉用例 -> 判题 -> 回写终态）
 │       └── consumer.py          # RabbitMQ 消费者线程（prefetch=1、Manual Ack、断线重连）
@@ -43,7 +43,7 @@ services/judge-worker/
 │   ├── test_comparator.py       # 输出比对与截断测试
 │   ├── test_consumer.py         # 队列声明参数、Ack/Nack 策略测试
 │   ├── test_nacos.py            # Nacos 注册/心跳/发现契约测试
-│   ├── test_processor.py        # 状态机与重试/SE 兜底测试
+│   ├── test_processor.py        # 状态机、重试与 SE 异常处理测试
 │   └── test_sandbox.py          # Python/C++ AC/WA/TLE/RE/CE 与隔离测试
 ├── Dockerfile                   # python:3.11-slim + g++ + util-linux（非 root 运行）
 ├── requirements.txt / requirements-dev.txt

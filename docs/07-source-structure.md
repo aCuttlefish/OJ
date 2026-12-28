@@ -28,7 +28,7 @@
 
 | 目录 / 文件 | 职责说明 |
 | :--- | :--- |
-| `cmd/server/main.go` | 服务启动入口：重试连接 OpenGauss / Redis / Nacos、替换预置账号哨兵密码、注册实例并处理优雅退出 |
+| `cmd/server/main.go` | 服务启动入口：重试连接 OpenGauss / Redis / Nacos、替换预置账号初始占位密码、注册实例并处理优雅退出 |
 | `internal/auth/jwt.go` | HS256 JWT 签发与验签（自定义 Claims，`sub` 为 `int64`） |
 | `internal/config/config.go` | 读取环境变量并规范化 Nacos `public` 命名空间为 `""` |
 | `internal/discovery/discovery.go` | Nacos v2 gRPC 服务注册与发现，支持 `DISCOVERY_MODE=static` 静态直连回退 |
@@ -38,8 +38,8 @@
 | `internal/middleware/ratelimit.go` | 基于 Redis Lua ZSET 的 60s 滑动窗口限流（Redis 不可用时降级至本地内存窗口） |
 | `internal/middleware/request_id.go` | 生成与透传全链路 `X-Request-Id` |
 | `internal/middleware/security.go` | 清洗外部伪造身份头、拦截 `/internal/*` 公网请求（`40301`）、按路由规则执行 JWT 鉴权 |
-| `internal/proxy/proxy.go` | 下游反向代理、独立连接池（`MaxIdleConnsPerHost: 100`）、两阶段熔断器及无缓冲 SSE 透传（`FlushInterval: -1`） |
-| `internal/repo/user_repo.go` | OpenGauss `users` 表读写与启动哨兵账号 bcrypt 初始化 |
+| `internal/proxy/proxy.go` | 下游反向代理、独立连接池（`MaxIdleConnsPerHost: 100`）、`TwoStepCircuitBreaker` 熔断器及无缓冲 SSE 透传（`FlushInterval: -1`） |
+| `internal/repo/user_repo.go` | OpenGauss `users` 表读写与预置账号 bcrypt 初始化 |
 | `internal/response/envelope.go` | 统一 JSON 响应信封与标准业务错误码常量（`40001`~`50302`） |
 | `internal/router/router.go` | Gin 引擎与中间件装配顺序定义 |
 | `internal/middleware/ratelimit_test.go`、`internal/router/router_test.go` | 单元测试（10 个 Go 测试函数，覆盖鉴权、Header 清洗、限流、熔断、SSE 与健康检查） |
@@ -81,7 +81,7 @@
 | `app/schemas.py` | `DiagnoseRequest` Pydantic 请求体模型（含 `mode: fix/hint` 与多轮 `history` 字段） |
 | `app/observability.py` | Prometheus 指标（含 `ai_llm_tokens_total`）与纯 ASGI 中间件（避免破坏 SSE 流式实时性） |
 | `app/sse.py` | SSE 事件帧编码（`tool_call`、`tool_result`、`token`、`done`、`error`） |
-| `app/nacos.py` / `app/resolver.py` | Nacos HTTP v1 注册/5s 心跳/自动重注册与 `static`/`nacos` 双模地址轮询 |
+| `app/nacos.py` / `app/resolver.py` | Nacos HTTP v1 注册/5s 心跳/自动重注册与 `static`/`nacos` 服务发现轮询 |
 | `app/clients.py` | 下游 HTTP 客户端（调用 `problem-submission` 详情接口与 `judge-worker` 试运行接口） |
 | `app/cache.py` | Redis 诊断结果缓存（`oj:ai:cache:{sha256}`，fail-open 设计） |
 | `app/tools.py` | Function Calling 工具定义与执行器（`submission_id` 一致性锁防 Prompt 注入越权，限制 `dry-run` 次数） |
@@ -90,7 +90,7 @@
 | `app/agent.py` | `MockAgent` 与 `LLMAgent` 双路径多轮工具调用编排与流式事件输出 |
 | `app/service.py` | 诊断请求编排、前置校验错误映射、缓存 Key 计算与 Singleflight 并发合并 |
 | `scripts/integration_selfcheck.py` | 端到端健康检查、指标、缓存复用与 `50302` 降级语义自检脚本 |
-| `tests/*.py` | `pytest` 自动化测试（58 个用例，覆盖校验顺序、缓存、双模式 Agent、工具锁、Nacos 与监控） |
+| `tests/*.py` | `pytest` 自动化测试（58 个用例，覆盖校验顺序、缓存、Mock/真实 LLM Agent、工具校验、Nacos 与监控） |
 | `Dockerfile` / `requirements*.txt` / `pytest.ini` | `python:3.11-slim` 非 root 镜像构建与依赖配置 |
 
 ### 3.2 `services/judge-worker`（Python 3.11 + FastAPI + RabbitMQ Consumer，内部端口 `8083`）
@@ -104,7 +104,7 @@
 | `app/schemas.py` | `DryRunRequest` 试运行请求体校验模型 |
 | `app/nacos.py` / `app/clients.py` | Nacos HTTP v1 注册/心跳/发现（`NACOS_DEREGISTER_ON_EXIT` 开关）与题库服务内部客户端 |
 | `app/sandbox/comparator.py` | 逐行 `rstrip()` 输出比对、1-based 失败用例构建及报错/输出截断工具 |
-| `app/sandbox/runner.py` | 受限沙箱核心：独立临时目录、最小环境变量白名单、分离式 `prlimit`、`os.wait4` 测内存与 `os.killpg` 超时强杀 |
+| `app/sandbox/runner.py` | 受限沙箱核心：独立临时目录、最小环境变量白名单、编译期与运行期分别配置 `prlimit`、`os.wait4` 测内存与 `os.killpg` 超时终止（SIGKILL） |
 | `app/worker/processor.py` | 判题状态机：`JUDGING` -> 拉取隐藏用例 -> 沙箱评测 -> 终态回写与重试 |
 | `app/worker/consumer.py` | RabbitMQ 消费者后台线程：`prefetch_count=1` + Manual Ack、临时失败有限重投、断线自动重连 |
 | `tests/*.py` | `pytest` 自动化测试（94 个用例，覆盖 `AC/WA/TLE/MLE/RE/CE`、环境变量隔离、截断、MQ 状态机与 Nacos） |
@@ -124,7 +124,7 @@
 | `nginx.conf` | 静态托管、SPA 回退、Docker 动态 DNS 解析（`resolver 127.0.0.11 valid=5s`）与无缓冲 SSE 代理 |
 | `Dockerfile` | `node:20-alpine -> nginx:1.25-alpine` 多阶段构建 |
 | `public/data/hot100-*.json` | 内置 Hot 100 题库、题单与题解静态数据 |
-| `src/main.js` / `src/router.js` / `src/style.css` / `src/App.vue` | 启动入口、路由表、无外链样式表及全局导航/登录容器 |
+| `src/main.js` / `src/router.js` / `src/style.css` / `src/App.vue` | 启动入口、路由表、无外部 CDN 样式表及全局导航/登录容器 |
 | `src/api/client.js` | 统一信封请求封装、`Idempotency-Key` 生成与 SSE `ReadableStream` 增量解析 |
 | `src/components/*.vue` | 6 个业务组件：AI 诊断抽屉、认证弹窗、批量导题、代码编辑器、新建/编辑题目、提交详情弹窗 |
 | `src/views/*.vue` | 4 个页面视图：题库列表（分页/筛选/搜索）、做题与轮询详情、题单视图、提交记录列表 |
@@ -150,4 +150,4 @@
 
 - **题库查询**：`frontend` -> `gateway-auth` -> `problem-submission/internal/api/problems.go` -> `service/service.go`（Redis 缓存 + `singleflight.go`）-> `repo/problem.go`（OpenGauss）。
 - **异步提交判题**：`frontend` -> `gateway-auth`（JWT + Lua 限流）-> `problem-submission/internal/service/service.go`（幂等锁 + 写库 + `mq/publisher.go` Confirm 入队）-> RabbitMQ `oj.judge.queue` -> `judge-worker/app/worker/consumer.py` -> `processor.py` -> `sandbox/runner.py` -> 内部回写 `PUT /internal/v1/submissions/:id/status`。
-- **AI Debug 闭环**：`frontend`（`AiDiagnoseDrawer.vue`）-> `gateway-auth`（两阶段熔断 + 无缓冲 SSE 透传）-> `ai-agent/app/main.py`（前置鉴权与归属校验）-> `service.py`（Redis 缓存 / Singleflight）-> `agent.py`（`tools.py` 调用上下文与真实 `judge-worker` `dry-run`）-> SSE 流式回传。
+- **AI Debug 自动诊断**：`frontend`（`AiDiagnoseDrawer.vue`）-> `gateway-auth`（熔断器 + 无缓冲 SSE 透传）-> `ai-agent/app/main.py`（前置鉴权与归属校验）-> `service.py`（Redis 缓存 / Singleflight）-> `agent.py`（`tools.py` 调用上下文与真实 `judge-worker` `dry-run`）-> SSE 流式回传。

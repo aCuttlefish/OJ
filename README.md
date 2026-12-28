@@ -5,17 +5,17 @@
 ## 核心特性
 
 - **异构微服务与服务治理**：网关与核心业务使用 Go（Gin），判题沙箱与 AI 编排使用 Python（FastAPI），通过 Nacos 实现服务注册发现（支持 `static` 直连回退）。
-- **网关限流与熔断**：`gateway-auth` 集成 JWT HS256 无状态鉴权、外部 `/internal/*` 拦截、请求头清洗、Redis Lua ZSET 滑动窗口限流（含本地内存降级）、两阶段熔断器（`TwoStepCircuitBreaker`）及 `MaxIdleConnsPerHost: 100` 连接池，并为 SSE 诊断流配置无缓冲实时代理。
-- **高并发题库与异步提交**：内置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词检索；Redis 缓存支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；提交支持 `Idempotency-Key` 幂等锁、RabbitMQ 异步削峰及 5 分钟超时任务补偿扫描。
-- **弹性受限判题沙箱**：`judge-worker` 支持 Python 3 与 C++17，精确判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`；采用编译/运行期分离的 `prlimit` 资源限制、最小环境变量白名单、`os.wait4` 内存采样与 `os.killpg` 超时强杀；基于 RabbitMQ `prefetch=1` + Manual Ack 实现无状态横向扩容（`--scale judge-worker=N`）。
-- **AI Debug Agent 闭环诊断**：独立 `ai-agent` 微服务支持 `fix`（完整修复）与 `hint`（启发提示）双模式及多轮追问（`history`）；通过 Function Calling 主动调用题库上下文接口（带 `submission_id` 归属校验与 `<untrusted_student_code>` 隔离）和真实沙箱 `dry-run` 接口（受 `AI_MAX_DRY_RUN_CALLS` 限制）；支持 SSE 流式输出、Redis 缓存与 Singleflight、`LLM_MOCK_MODE` 离线模式以及 `50302` 规则降级。
+- **网关限流与熔断**：`gateway-auth` 集成 JWT HS256 无状态鉴权、外部 `/internal/*` 拦截、请求头清洗、Redis Lua ZSET 滑动窗口限流（含本地内存降级）、`gobreaker.TwoStepCircuitBreaker` 熔断器（按响应头判定恢复）及 `MaxIdleConnsPerHost: 100` 连接池，并为 SSE 诊断流配置无缓冲实时代理。
+- **高并发题库与异步提交**：内置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词检索；Redis 缓存支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；提交支持 `Idempotency-Key` 幂等锁、RabbitMQ 异步解耦及 5 分钟超时任务补偿扫描。
+- **弹性受限判题沙箱**：`judge-worker` 支持 Python 3 与 C++17，精确判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`；采用编译期与运行期分别配置的 `prlimit` 资源限制、最小环境变量白名单、`os.wait4` 内存采样与 `os.killpg` 超时强制终止（SIGKILL）；基于 RabbitMQ `prefetch=1` + Manual Ack 实现无状态横向扩容（`--scale judge-worker=N`）。
+- **AI Debug Agent 自动诊断**：独立 `ai-agent` 微服务支持 `fix`（完整修复）与 `hint`（启发提示）模式及多轮追问（`history`）；通过 Function Calling 调用题库上下文接口（带 `submission_id` 一致性校验与 `<untrusted_student_code>` 隔离）和真实沙箱 `dry-run` 接口（受 `AI_MAX_DRY_RUN_CALLS` 限制）；支持 SSE 流式输出、Redis 缓存与 Singleflight、`LLM_MOCK_MODE` 离线模式以及 `50302` 规则降级。
 - **可观测性**：所有微服务统一暴露 `/health` 与 `/metrics`（路由模板化标签防基数爆炸），配合 Prometheus 与 Grafana 监控请求延迟、判题结果分布与 AI Token 用量（`ai_llm_tokens_total`）。
 
 ## 服务与组件一览
 
 | 组件 | 技术栈 | 容器端口 | 职责说明 | 文档 |
 | :--- | :--- | :--- | :--- | :--- |
-| `gateway-auth` | Go 1.22 / Gin | `8080` | 统一 API 网关、JWT 鉴权、限流、两阶段熔断、SSE 反向代理 | [README](services/gateway-auth/README.md) |
+| `gateway-auth` | Go 1.22 / Gin | `8080` | 统一 API 网关、JWT 鉴权、限流、熔断器、SSE 反向代理 | [README](services/gateway-auth/README.md) |
 | `problem-submission` | Go 1.22 / Gin | `8081` | 题库管理、分页/搜索、Redis 缓存、幂等提交、RabbitMQ 投递 | [README](services/problem-submission/README.md) |
 | `ai-agent` | Python 3.11 / FastAPI | `8082` | Function Calling Debug Agent、SSE 流式输出、缓存与降级 | [README](services/ai-agent/README.md) |
 | `judge-worker` | Python 3.11 / FastAPI | `8083`（仅内网） | 无状态弹性判题沙箱与 `dry-run` 试运行接口 | [README](services/judge-worker/README.md) |

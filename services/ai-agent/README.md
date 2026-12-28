@@ -4,8 +4,8 @@
 
 ## 核心功能
 
-- **双模式诊断与多轮追问**：支持 `fix`（完整修复代码）与 `hint`（启发式提示，不直接给出完整代码）两种模式，以及保留上下文的多轮追问（`history`）。
-- **Function Calling 工具闭环**：
+- **诊断模式与多轮追问**：支持 `fix`（完整修复代码）与 `hint`（启发式提示，不直接给出完整代码）两种模式，以及保留上下文的多轮追问（`history`）。
+- **Function Calling 工具调用**：
   - `get_submission_context`：复用前置鉴权阶段获取的提交上下文，并强制校验 `submission_id` 一致性（防止 Prompt 注入越权读取其他提交）；用户代码以 `<untrusted_student_code>` 标签包裹隔离。
   - `run_dry_judge`：真实调用 `judge-worker` 内部 `/internal/v1/judge/dry-run` 接口验证边界用例或修复代码；单次诊断受 `AI_MAX_DRY_RUN_CALLS` 限制（默认 `2`，`hint` 模式为 `1`）。
 - **前置校验与 SSE 流式输出**：`POST /api/v1/ai/diagnose` 在开启 SSE 流之前完成参数校验（`40001`）、身份校验（`40101`）、提交存在性（`40401`）与归属校验（`40301`），随后按 `tool_call`、`tool_result`、`token`、`done` / `error` 事件增量输出，使用纯 ASGI 观测中间件避免缓冲破坏流式实时性。

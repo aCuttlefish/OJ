@@ -6,7 +6,7 @@
 
 - **题库管理与检索**：预置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词搜索（自动转义 `LIKE` 通配符）；对外详情仅返回公开样例，隐藏测试用例仅经 `/internal/v1/*` 暴露给判题服务。
 - **Redis 缓存防护**：题目列表采用版本号逻辑失效（`INCR oj:problems:list:ver`），题目详情支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；可通过 `CACHE_ENABLED=false` 旁路读缓存用于对比测试。
-- **幂等提交与异步削峰**：通过 `Idempotency-Key` 在 Redis 加 30 秒防重锁（重复返回 `40901`）；提交记录先以 `PENDING` 落库 OpenGauss，经 RabbitMQ Publisher Confirms 确认入队后返回 HTTP `202`。
+- **幂等提交与异步解耦**：通过 `Idempotency-Key` 在 Redis 加 30 秒防重锁（重复返回 `40901`）；提交记录先以 `PENDING` 落库 OpenGauss，经 RabbitMQ Publisher Confirms 确认入队后返回 HTTP `202`。
 - **状态管理与超时补偿**：接收 `judge-worker` 的 `JUDGING` 部分更新与终态回写（落库后失效旧缓存）；后台协程每分钟扫描超过 5 分钟仍滞留于 `PENDING`/`JUDGING` 的记录并补偿置为 `SE`。
 - **可观测性**：暴露 `/health`（区分 OpenGauss/RabbitMQ 核心依赖与 Redis 可降级依赖）和 `/metrics`（Prometheus 文本格式指标）。
 

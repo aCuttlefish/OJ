@@ -114,7 +114,7 @@ erDiagram
 
 1. **内部模块分层**：
    - `internal/config`：环境变量解析、`NACOS_NAMESPACE` 规范化、监听 `SERVICE_PORT`。
-   - `internal/repo`：OpenGauss `users` 表访问（`openGauss-connector-go-pq` / `lib/pq`）与启动哨兵账号 `SeedUsers` 初始化。
+   - `internal/repo`：OpenGauss `users` 表访问（`openGauss-connector-go-pq` / `lib/pq`）与预置账号 `SeedUsers` 初始化。
    - `internal/middleware`（严格按以下链条顺序挂载）：
      1. `RequestID`：生成或透传 `X-Request-Id`；
      2. `Metrics`：记录 `http_requests_total` 与 `http_request_duration_seconds`（使用 `c.FullPath()` 路由模板）；
@@ -171,7 +171,7 @@ stateDiagram-v2
 1. 接收 `POST /api/v1/ai/diagnose`，完成身份与提交归属校验；
 2. 以 Function Calling 方式驱动大模型调用 `get_submission_context`、`run_dry_judge` 两个工具；
 3. 用 SSE 把工具调用过程与诊断结论流式推送给前端；
-4. 提供 `LLM_MOCK_MODE=true` 的确定性离线闭环、Redis 结果缓存与 `50302` 规则降级；
+4. 提供 `LLM_MOCK_MODE=true` 的确定性离线模式、Redis 结果缓存与 `50302` 规则降级；
 5. 提供 `/health`、`/metrics` 与 Nacos 注册、心跳和注销能力。
 
 #### 2.3.2 内部分层
@@ -179,10 +179,10 @@ stateDiagram-v2
 | 层 | 模块 | 说明 |
 | :--- | :--- | :--- |
 | 接口层 | `main.py` | 路由、依赖组装、生命周期管理、SSE 响应构造 |
-| 编排层 | `service.py`、`agent.py` | 缓存 Key、错误映射、Mock/真实 LLM 两条执行路径 |
-| 能力层 | `tools.py`、`clients.py`、`llm.py` | 工具执行器、下游 HTTP 客户端、LLM 流式客户端 |
-| 适配层 | `nacos.py`、`resolver.py`、`cache.py` | 服务注册/发现、Redis 缓存 |
-| 横切层 | `envelope.py`、`errors.py`、`observability.py`、`sse.py` | 响应信封、全局异常处理、指标与日志、事件编码 |
+| 业务编排 | `service.py`、`agent.py` | 缓存 Key、错误映射、Mock/真实 LLM 两条执行路径 |
+| 工具与客户端 | `tools.py`、`clients.py`、`llm.py` | 工具执行器、下游 HTTP 客户端、LLM 流式客户端 |
+| 基础设施适配 | `nacos.py`、`resolver.py`、`cache.py` | 服务注册/发现、Redis 缓存 |
+| 公共组件 | `envelope.py`、`errors.py`、`observability.py`、`sse.py` | 响应信封、全局异常处理、指标与日志、事件编码 |
 
 依赖全部在 `create_app()` 中注入（`problem_transport` / `judge_transport` / `cache` / `llm_backend`），因此单测可以在不访问真实网络的情况下替换下游服务与模型。
 
@@ -293,7 +293,7 @@ flowchart TD
 
 #### 2.3.9 服务治理与可观测性
 
-- **双模发现**：`DISCOVERY_MODE=nacos|static`。Nacos 模式通过 HTTP v1 注册，空 namespace 不发送 `namespaceId`；每 5 秒心跳，`code==20404` 或非 200 时立即重新注册；发现下游时过滤 `healthy && enabled`，并对多个 `judge-worker` 实例轮询。
+- **服务发现模式**：`DISCOVERY_MODE=nacos|static`。Nacos 模式通过 HTTP v1 注册，空 namespace 不发送 `namespaceId`；每 5 秒心跳，`code==20404` 或非 200 时立即重新注册；发现下游时过滤 `healthy && enabled`，并对多个 `judge-worker` 实例轮询。
 - **内部鉴权与链路追踪**：下游请求统一携带 `X-Internal-Token`，透传 `X-Request-Id`，响应也回写该 ID。
 - **健康检查**：`/health` 返回扁平 JSON；Redis 不可达时仍返回 HTTP 200 + `degraded`。
 - **指标**：除基础 HTTP 指标外，暴露 `ai_diagnose_requests_total`、`ai_cache_hits_total`、`ai_llm_request_duration_seconds`、`ai_llm_degraded_total`、`ai_tool_calls_total` 与 `ai_llm_tokens_total{type="prompt"|"completion"}`。
@@ -308,7 +308,7 @@ flowchart TD
 | `test_diagnose_validation.py` | 400/401/403/404/500 错误映射、越权不开流且不调沙箱、管理员例外 |
 | `test_cache.py` | 缓存 Key 公式、终态读写、非终态跳过、命中后跳过 LLM |
 | `test_llm_agent.py` | 多轮 Tool Calling、初始 Prompt 不含代码、最大轮次、流式/非流式降级 |
-| `test_tools.py` | IDOR 锁、语言/代码校验、题目限制沿用、可选期望输出 |
+| `test_tools.py` | `submission_id` 一致性校验、语言/代码校验、题目限制沿用、可选期望输出 |
 | `test_health_metrics.py` | `/health` 降级语义、必需指标与路由模板标签 |
 | `test_nacos_discovery.py` | 注册/心跳字段、`public` 规范化、重注册、健康过滤与轮询 |
 
@@ -328,7 +328,7 @@ flowchart TD
 
 #### 2.3.12 扩展点
 
-- 新增工具：在 `tools.py` 的 `TOOL_SCHEMAS` 增加定义，并在 `ToolExecutor.execute` 添加执行分支；编排层和 SSE 协议无需改变。
+- 新增工具：在 `tools.py` 的 `TOOL_SCHEMAS` 增加定义，并在 `ToolExecutor.execute` 添加执行分支；业务编排和 SSE 协议无需改变。
 - 更换模型供应商：只需修改 `LLM_BASE_URL` 与 `LLM_MODEL`（供应商需兼容 OpenAI Tool Calling）。
 - 流式返回结构化修复代码：当前 `suggested_code` 只出现在非流式响应；若要加入 `done` 事件，需同步升级接口契约与前端解析逻辑。
 
@@ -339,7 +339,7 @@ flowchart TD
    - `app/sandbox/runner.py`：
      - 独立 `/tmp/oj_judge_<uuid>` 工作目录，`finally` 清理；
      - 编译阶段（C++）与执行阶段（Python/C++）均使用极简干净环境变量 `{"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": workdir, "TMPDIR": workdir}`，**绝不继承宿主/容器环境变量**；
-     - 编译阶段（C++）施加 `prlimit --cpu --as=448MB --fsize=16MB`，执行阶段（Python/C++）使用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576`（Python 虚拟内存兜底 `192/+64MB`，C++ 兜底 `64/+32MB`，上限 `448MB`；严禁多线程下使用 `preexec_fn`）；`stdout` 读取最多 `1MB` 用于完整答案比对，展示字段仍截断至 `64KB`，并通过 `os.wait4` 读取单次精确 `memory_kb`，结合 `ru_maxrss` 与 `MemoryError`/`std::bad_alloc` 判定 `MLE`。
+     - 编译阶段（C++）施加 `prlimit --cpu --as=448MB --fsize=16MB`，执行阶段（Python/C++）使用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576`（Python 虚拟内存下限 `192/+64MB`，C++ 下限 `64/+32MB`，上限 `448MB`；严禁多线程下使用 `preexec_fn`）；`stdout` 读取最多 `1MB` 用于完整答案比对，展示字段仍截断至 `64KB`，并通过 `os.wait4` 读取单次精确 `memory_kb`，结合 `ru_maxrss` 与 `MemoryError`/`std::bad_alloc` 判定 `MLE`。
    - `app/sandbox/comparator.py`：逐行 `rstrip()` 去尾部空白对比，首个失败即停并截断构造 1-based `failed_case`。
 
 2. **判题沙箱执行算法流程**：

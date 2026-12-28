@@ -110,7 +110,7 @@ sequenceDiagram
     end
 ```
 
-### 3.2 AI Debug Agent 工具调用闭环链路
+### 3.2 AI Debug Agent 工具调用流程
 
 ```mermaid
 sequenceDiagram
@@ -190,7 +190,7 @@ flowchart LR
 
 1. **OpenGauss 5.0 语法、空串兼容、权限、内存与 Go 驱动兼容**：
    - OpenGauss 5.0 基于 PostgreSQL 9.2 内核，**不支持** `ON CONFLICT (...) DO NOTHING`，初始化 SQL 必须使用原生 `ON DUPLICATE KEY UPDATE NOTHING`；
-   - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此底座 Compose 通过 `OTHER_PG_CONF`、SQL 顶部及 `zz_grant_permissions.sh` 多重开启 `behavior_compat_options = 'accept_empty_str'`；
+   - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此基础设施 Compose 通过 `OTHER_PG_CONF`、SQL 顶部及 `zz_grant_permissions.sh` 多重开启 `behavior_compat_options = 'accept_empty_str'`；
    - 容器初始化脚本由超管 `omm` 执行，末尾通过 `zz_grant_permissions.sh` 动态向应用用户授予库、Schema、表及自增序列权限；
    - **Go 驱动选型**：OpenGauss 5.0 原生默认使用自研 `sha256` 认证，且内核基于 PG 9.2（stock `jackc/pgx/v5` 的 Extended Query 与 `pg_type` 探测存在兼容隐患）。首选官方 `database/sql` + `gitcode.com/opengauss/openGauss-connector-go-pq`（或 `github.com/HuaweiCloudDeveloper/gaussdb-go`）；若使用标准 `lib/pq`，须在 `docker-compose.infra.yml` 锁定 `GS_HOST_AUTH_METHOD=md5` 与 `password_encryption_type = 1`；若执意使用 `pgx/v5`，必须强制开启 `pgx.QueryExecModeSimpleProtocol`；
    - **内存约束**：通过 `OTHER_PG_CONF` 显式限制 `shared_buffers = 256MB`、`max_process_memory = 3GB` 及容器 `mem_limit: 3g`，防止 8GB 内存环境 OOM。
@@ -200,7 +200,7 @@ flowchart LR
    - Go 标准库 `httputil.ReverseProxy` 默认不会立即刷新响应流，会导致 `ai-agent` 的流式打字机效果卡到结束才一次性吐出。
    - 解决方案：`gateway-auth` 在代理 `/api/v1/ai/diagnose` 时，显式设置 `FlushInterval: -1`，关闭 `Accept-Encoding` gzip 缓冲，并设置 `ResponseHeaderTimeout: 60s`（不设总请求超时以免截断长流）。
 4. **判题沙箱多线程限制、内存测量与 `RLIMIT_CPU` 整秒陷阱**：
-   - **禁止在多线程进程中使用 `preexec_fn`**：`judge-worker` 同时运行 FastAPI、RabbitMQ Consumer 与 Nacos 心跳线程，Python `fork()+preexec_fn` 存在死锁风险。统一改用 Linux 原生 `prlimit --cpu=... --as=... --fsize=... -- <cmd>`；编译期（`--as=448MB --fsize=16MB`）与运行期（Python 兜底 `192/+64MB`，C++ 兜底 `64/+32MB`，上限 `448MB`）分别施加资源限制，并结合 `ru_maxrss` 与 `MemoryError` / `std::bad_alloc` 判定 `MLE`；
+   - **禁止在多线程进程中使用 `preexec_fn`**：`judge-worker` 同时运行 FastAPI、RabbitMQ Consumer 与 Nacos 心跳线程，Python `fork()+preexec_fn` 存在死锁风险。统一改用 Linux 原生 `prlimit --cpu=... --as=... --fsize=... -- <cmd>`；编译期（`--as=448MB --fsize=16MB`）与运行期（Python 保底下限 `192/+64MB`，C++ 保底下限 `64/+32MB`，上限 `448MB`）分别施加资源限制，并结合 `ru_maxrss` 与 `MemoryError` / `std::bad_alloc` 判定 `MLE`；
    - `stdout`/`stderr` 重定向到临时目录文件后，判题答案比对读取最多 1MB（对齐 `--fsize`）避免大输出误判，接口展示与 `failed_case` 仍截断至 64KB / 500 字符；`memory_kb` 通过 `os.wait4` 单次获取，禁止使用会被历史 `g++` 编译污染的 `RUSAGE_CHILDREN`；
    - `RLIMIT_CPU` 仅接受整数秒，必须设为 `math.ceil(time_limit_ms / 1000.0) + 1`，并在耗时达到 `time_limit_ms` 且被 `SIGXCPU`/`SIGKILL` 终止时统一判为 `TLE`。
 5. **Judge Worker 水平扩容与双机通信设计**：

@@ -10,7 +10,7 @@
 系统总体效用
 ├── 性能 (Performance)
 │   ├── 热点读取延迟: 题库高频查询响应时间 [H, M] -> Redis 缓存
-│   └── 峰值提交延迟: 并发提交接口快速响应 [H, H] -> RabbitMQ 异步削峰
+│   └── 峰值提交延迟: 并发提交接口快速响应 [H, H] -> RabbitMQ 异步解耦
 ├── 可扩展性 (Scalability)
 │   └── 判题吞吐扩展: 高峰期仅扩容判题容器即可线性提速 [H, H] -> 无状态 Worker + 竞争消费
 ├── 可用性与容错 (Availability)
@@ -19,7 +19,7 @@
 │   ├── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> prlimit + 容器限额 + 最小环境变量白名单
 │   └── AI 诊断越权防护: Prompt 注入不能读取其他用户提交 [H, M] -> 开流前归属校验 + 工具参数锁
 ├── 可测试性 (Testability)
-│   └── 离线 Agent 闭环: 无外网/API Key 时仍可验证工具协作 [H, M] -> Mock Agent + 可注入下游传输层
+│   └── 离线 Agent 验证: 无外网/API Key 时仍可验证工具调用 [H, M] -> Mock Agent + 可注入下游传输层
 └── 可修改性 (Modifiability)
     └── 异构扩展: 独立替换 AI 模型或新增判题语言不影响其他服务 [M, M] -> REST 契约 + 异构微服务
 ```
@@ -31,14 +31,14 @@
 
 | 场景编号 | 质量属性 | 刺激源与刺激 | 环境 | 制品 | 期望响应与度量指标 | 对应架构策略 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **S1** | **性能（削峰）** | 50 个并发用户同时提交代码 | 正常运行时，题库服务与 MQ 正常（压测调高限流阈值） | `problem-submission` + RabbitMQ | 提交接口不等待编译运行，直接入库并投递 MQ，**P99 响应时间 < 100ms，错误率 0%** | 异步事件驱动架构 |
+| **S1** | **性能（异步解耦）** | 50 个并发用户同时提交代码 | 正常运行时，题库服务与 MQ 正常（压测调高限流阈值） | `problem-submission` + RabbitMQ | 提交接口不等待编译运行，直接入库并投递 MQ，**P99 响应时间 < 100ms，错误率 0%** | 异步事件驱动架构 |
 | **S2** | **可扩展性** | 积压 60 份耗时代码判题任务（如第 5 题质数统计） | 华为云或本地 Docker 环境 | `judge-worker` | 仅将 `judge-worker` 副本数从 **1 扩至 2 再扩至 4**，总耗时显著下降，任务全部正确消费不重复不丢失 | 无状态容器 + MQ `Prefetch=1` 竞争消费 |
 | **S3** | **可用性（容错）** | 手动 `docker stop oj-ai-agent` 模拟 AI 服务宕机 | 用户持续访问看题、提交与诊断功能 | `gateway-auth`（`gobreaker`） | 网关触发熔断并返回友好降级提示（`50301`），**看题与代码提交判题功能 100% 正常** | 故障隔离 + 熔断降级机制 |
-| **S4** | **安全性（隔离）** | 用户恶意提交 `while True: pass`、分配大数组或 `print(os.environ)` 探密代码 | 判题沙箱运行中 | `judge-worker` | 沙箱在 `time_limit_ms` 附近强杀子进程并上报 `TLE`/`RE`，**无法获取全栈密钥，同容器后续正常提交与主站 API 无卡顿** | 容器资源限额 + `prlimit` + 最小环境变量白名单 + 文件重定向 |
+| **S4** | **安全性（隔离）** | 用户提交 `while True: pass`、分配大数组或 `print(os.environ)` 等读取环境变量的恶意代码 | 判题沙箱运行中 | `judge-worker` | 沙箱在 `time_limit_ms` 附近强制终止（SIGKILL）子进程并上报 `TLE`/`RE`，**无法获取全栈密钥，同容器后续正常提交与主站 API 无卡顿** | 容器资源限额 + `prlimit` + 最小环境变量白名单 + 文件重定向 |
 | **S5** | **可修改性/缓存性能** | 重复请求同一道题与相同错误代码的 AI 诊断 | 高频访问场景 | `problem-submission` & `ai-agent` | Redis 缓存命中后，题目详情延迟显著下降，AI 诊断响应由数秒降至几十毫秒，LLM Token 消耗归零 | 旁路缓存（Cache-Aside） |
 | **S6** | **可用性（LLM 降级）** | 云端 LLM 超时、限流、鉴权失败或断网 | 主干服务正常、用户正在请求 AI 诊断 | `ai-agent` | 在 `LLM_TIMEOUT_SECONDS` 内结束等待；流式先输出规则摘要再发 `error{50302}`，非流式返回 HTTP 200 + `code:50302`；看题、提交和判题不可用率为 0% | 独立超时 + 规则降级 + 降级结果不缓存 |
-| **S7** | **安全性（访问控制）** | 用户 A 请求用户 B 的 `submission_id`，或在提问中诱导模型查询其他提交 | AI 诊断请求到达、尚未开启 SSE | `ai-agent` | 越权请求在开流前返回 403 + `40301`；模型篡改工具参数时执行器拒绝调用，其他提交内容不进入模型上下文 | 前置归属校验 + `submission_id` 工具级一致性锁 |
-| **S8** | **可测试性/可演示性** | 无外网、无 API Key、无真实 Redis | 本地单测或离线环境验证 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具闭环；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 58 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
+| **S7** | **安全性（访问控制）** | 用户 A 请求用户 B 的 `submission_id`，或在提问中诱导模型查询其他提交 | AI 诊断请求到达、尚未开启 SSE | `ai-agent` | 越权请求在开流前返回 403 + `40301`；模型篡改工具参数时执行器拒绝调用，其他提交内容不进入模型上下文 | 前置归属校验 + `submission_id` 一致性校验（防越权） |
+| **S8** | **可测试性** | 无外网、无 API Key、无真实 Redis | 本地单测或离线环境验证 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具调用流程；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 58 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
 | **S9** | **可修改性** | 更换 OpenAI 兼容模型供应商或增加新工具 | 服务配置/代码演进 | `ai-agent` | 换供应商只改 `LLM_BASE_URL`、`LLM_MODEL`；新增工具主要局限于 schema 与执行分支，SSE 事件协议不变 | OpenAI 兼容适配器 + 统一 ToolExecutor |
 
 ---
@@ -90,7 +90,7 @@
 | :--- | :--- | :--- | :--- |
 | T3 流式响应 vs. 前置校验 | 先校验、后开流、再调模型 | 401/403/404 能以标准 HTTP 信封返回，越权不可绕过 | 缓存查询和首字节发送必须等待一次提交详情读取 |
 | T4 降级使用 HTTP 200 + 50302 | 不用 5xx 表示外部模型故障 | 避免触发网关熔断，AI 故障不向主干外溢 | 与“失败即 5xx”的直觉不同，前端必须识别业务码/SSE 事件 |
-| T5 Mock 模式仍调用真实沙箱 | 离线模式保留 `run_dry_judge` | 无 Key 时也能演示真实跨服务闭环 | Mock 诊断仍依赖 `judge-worker` 可用并受排队时间影响 |
+| T5 Mock 模式仍调用真实沙箱 | 离线模式保留 `run_dry_judge` | 无 Key 时也能验证真实跨服务工具调用流程 | Mock 诊断仍依赖 `judge-worker` 可用并受排队时间影响 |
 | T6 纯 ASGI 观测中间件 | 不使用 `BaseHTTPMiddleware` | 避免 SSE 被包装层缓冲，指标覆盖所有响应 | 需要自行处理响应头与 request ID，代码量增加 |
 | T7 流式仅发送 token | 不在 `done` 中增加 `suggested_code` | 保持流式协议简洁稳定 | 前端无法从流式响应直接取得结构化修复代码，后续如需扩展可升级流式协议 |
 
@@ -109,7 +109,7 @@
 
 - `ai-agent` 不直连 OpenGauss、不消费 RabbitMQ，数据库表结构和消息队列消费实现不会直接耦合进本服务；
 - Redis 故障按 fail-open 处理，接口仍可完成诊断，只损失缓存收益；
-- Prompt 注入导致的跨提交读取由服务端两层 IDOR 校验阻断，不依赖模型自律。
+- Prompt 注入导致的跨提交读取由服务端前置归属校验与 `submission_id` 一致性校验阻断，不依赖模型自律。
 
 ---
 
@@ -130,7 +130,7 @@
 
 > **实测记录（2026-12-22，华为云双机，Locust 2.48.0）**：ECS-1（4C8G）运行 gateway-auth / problem-submission / ai-agent / 中间件，ECS-2（2C4G）运行 judge-worker×2 + judge-lb；Locust 从测试机 124.70.70.203 以 50 并发、spawn-rate 50/s、持续 30s 压测 `http://1.92.152.177:8080/api/v1/problems/1`（经网关）。切换 `CACHE_ENABLED` 后重建 problem-submission 并预热 1 次请求，确认 Redis 出现 `oj:problem:1` 缓存键。两轮 QPS 接近（该并发下吞吐主要受 50 虚拟用户与网关/公网链路往返延迟主导）；缓存命中后 P95 91→64ms（-29.7%）、P99 110→80ms（-27.3%），平均延迟 52.7→49.6ms。
 
-### 实验二：异步提交削峰 + 判题副本横向扩容吞吐测试（对应场景 S1/S2）
+### 实验二：异步提交与判题副本横向扩容吞吐测试（对应场景 S1/S2）
 测试方法：向第 5 题（或带 `time.sleep(0.3)` / 计算耗时约 300ms 的测试程序）连续提交 **60 份任务**，记录接口响应耗时与全部判完总耗时。
 
 | `judge-worker` 副本数 | 提交接口 P99 (ms) | 60 份任务全部判完总耗时 (s) | 判题吞吐量 (jobs/min) | 相对 1 副本加速比 |
@@ -139,19 +139,19 @@
 | `2` 个副本（`--scale judge-worker=2`） | 790 | 15.23 | 236.4 | `1.94x` |
 | `4` 个副本（`--scale judge-worker=4`） | 789 | 7.82 | 460.2 | `3.77x` |
 
-> **实测记录（2026-12-22，ECS-2 判题节点 2C4G，`deploy/docker-compose.judge-node.yml --scale judge-worker=N`）**：60 个虚拟用户同时提交第 5 题 Python 代码（`time.sleep(0.3)` 后输出错误答案，每个任务稳定约 0.3s 计算 + `py_compile` 与进程启动开销），经 ECS-2 上的 `judge-lb`（Nginx :8083）轮询到各 `judge-worker` 副本，RabbitMQ `oj.judge.queue` 以 `prefetch=1` 竞争消费。三轮均为 **60/60 正常判完（终态 WA）、0 失败**；提交接口 P99 稳定在 788~790ms（60 并发瞬时突发下异步削峰，提交请求不等待编译/运行），判题吞吐随副本数近线性提升：1→2 副本 1.94×，1→4 副本 3.77×。实验前另在 ECS-1 用主 compose 执行 `--scale judge-worker=3` 验证 3 副本正常启动、无端口冲突（RabbitMQ 消费者随扩容由 2 增至 5，随后缩容回 0 恢复为 2）。
+> **实测记录（2026-12-22，ECS-2 判题节点 2C4G，`deploy/docker-compose.judge-node.yml --scale judge-worker=N`）**：60 个虚拟用户同时提交第 5 题 Python 代码（`time.sleep(0.3)` 后输出错误答案，每个任务稳定约 0.3s 计算 + `py_compile` 与进程启动开销），经 ECS-2 上的 `judge-lb`（Nginx :8083）轮询到各 `judge-worker` 副本，RabbitMQ `oj.judge.queue` 以 `prefetch=1` 竞争消费。三轮均为 **60/60 正常判完（终态 WA）、0 失败**；提交接口 P99 稳定在 788~790ms（60 并发瞬时突发下异步解耦，提交请求不等待编译/运行），判题吞吐随副本数近线性提升：1→2 副本 1.94×，1→4 副本 3.77×。实验前另在 ECS-1 用主 compose 执行 `--scale judge-worker=3` 验证 3 副本正常启动、无端口冲突（RabbitMQ 消费者随扩容由 2 增至 5，随后缩容回 0 恢复为 2）。
 
 ### 实验三：熔断降级与死循环安全隔离故障注入（对应场景 S3/S4）
 
 | 故障注入动作 | 观察现象与系统表现 | 恢复/防护耗时 | 是否影响主干业务 |
 | :--- | :--- | :--- | :--- |
 | 1. `docker stop oj-ai-agent` 后连续请求 `/api/v1/ai/diagnose` | 第 1~3 次：HTTP **503** + `code: 50301`（`ai-agent unavailable: dial tcp 192.168.0.66:8082 connect: connection refused`，约 1.5ms）；第 4~8 次：HTTP **503** + `50301`，消息变为 `ai-agent circuit breaker is open`（约 1.3ms 快速失败）；期间 `GET /api/v1/problems` 200、提交判题 **AC**（0.42s）。`docker start oj-ai-agent` 后 20s 内诊断恢复 HTTP 200 + `code: 0`。 | 熔断打开：连续 3 次失败后立即（<1s）；故障恢复：重启后约 20s（Nacos 重注册 + 熔断半开探测） | 否（看题、提交、判题链路 100% 正常） |
-| 2. 提交 Python 死循环 `while True: pass`（第 5 题，`time_limit_ms=1000`） | 判 **TLE**：`time_ms=1201`（wall ≈ 1.62s）、`failed_case.case_index=1`、`actual=""`、`error_output="Time limit exceeded: 超过时间限制 1000 ms"`；进程组被 `os.killpg(SIGKILL)` 强杀，无残留；随后正常提交判 AC。 | 约 1.2s（wall-clock 1.0s + 0.2s 缓冲到点强杀） | 否（同容器后续正常提交 AC，0.42s） |
+| 2. 提交 Python 死循环 `while True: pass`（第 5 题，`time_limit_ms=1000`） | 判 **TLE**：`time_ms=1201`（wall ≈ 1.62s）、`failed_case.case_index=1`、`actual=""`、`error_output="Time limit exceeded: 超过时间限制 1000 ms"`；进程组被 `os.killpg(SIGKILL)` 强制终止，无残留；随后正常提交判 AC。 | 约 1.2s（wall-clock 1.0s + 0.2s 缓冲到点终止） | 否（同容器后续正常提交 AC，0.42s） |
 | 3. 提交异常申请大内存 `a = [1] * (10**9)`（第 1 题） | 判 **RE**：`prlimit --as=256MB` 触发 `MemoryError`（traceback 截断回写 1KB）；`time_ms≈17ms`、`failed_case.case_index=1`；进程退出，内存立即回收。 | <0.5s（进程非零退出即终止） | 否（随后正常提交判 AC） |
 
-> **补充安全验证（2026-12-22 实测）**：① 探密代码 `import os; print('|'.join(sorted(os.environ.keys())))` 的 `failed_case.actual` 仅为 `HOME|LC_CTYPE|PATH|TMPDIR`，未泄露容器内 `INTERNAL_API_TOKEN`、`RABBITMQ_PASSWORD` 等任何密钥（最小环境变量白名单生效）；② 百万字符输出 `print('a' * 2000000)` 触发 `--fsize=1MB` 限制，判 **RE**（`OSError: [Errno 27] File too large`），stdout 回传截断至最前 64KB、失败用例字段截断 500 字符；③ 攻击后紧接提交正常代码判 **AC**（0.42s），判题宿主机全程无卡顿。
+> **补充安全验证（2026-12-22 实测）**：① 读取环境变量的测试代码 `import os; print('|'.join(sorted(os.environ.keys())))` 的 `failed_case.actual` 仅为 `HOME|LC_CTYPE|PATH|TMPDIR`，未泄露容器内 `INTERNAL_API_TOKEN`、`RABBITMQ_PASSWORD` 等任何密钥（最小环境变量白名单生效）；② 百万字符输出 `print('a' * 2000000)` 触发 `--fsize=1MB` 限制，判 **RE**（`OSError: [Errno 27] File too large`），stdout 回传截断至最前 64KB、失败用例字段截断 500 字符；③ 攻击后紧接提交正常代码判 **AC**（0.42s），判题宿主机全程无卡顿。
 
-### 4.4 2026-12-26 终版实测记录（华为云双 4C8G FlexusX + DeepSeek）
+### 4.4 生产环境实测（华为云双 4C8G FlexusX + DeepSeek）
 
 环境：ECS-1（`ecs-23cd-0001`，4C8G，`124.70.82.110` / `192.168.11.39`）+ ECS-2（`ecs-23cd-0002`，4C8G，`120.46.200.69` / `192.168.4.73`），启用真实 `deepseek-chat`、`MLE` 判定、Lua 滑动窗口限流、缓存异常防护及 5 分钟超时补偿扫描。
 
@@ -165,7 +165,7 @@
   - `4 副本`：`7.50 s`（`479.7 份/分`，`3.90×`，受理 P50 `29.00 ms`）。
 - **实验三（故障注入与安全验证）**：
   - 停 `oj-ai-agent`：连续 4 次调用 `0.63–1.15 ms` 返回 HTTP `503`，主站题库正常 `200`（`2.75 ms`），重启 `22 s` 后恢复 `200`；
-  - 死循环 `while True`（限 `1000 ms`）：`1201 ms` 强杀判 `TLE`；
+  - 死循环 `while True`（限 `1000 ms`）：`1201 ms` 强制终止（SIGKILL）判 `TLE`；
   - 内存超限 `[0] * 10**8`（限 `128 MB`）：`15 ms` 精准判 `MLE`（峰值 `60,080 KB`）；
   - 2 MB stdout 截断至 `64 KB` 判 `RE`；环境变量白名单仅 `HOME,LC_CTYPE,PATH,TMPDIR`；管理端未登录 `401`、`student1` 访问 `403`。
 - **AI Debug Agent 实测（真实 DeepSeek，`sid=3`）**：

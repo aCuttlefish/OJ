@@ -21,7 +21,7 @@
 - **Nacos 2.3.2 Go / Python 互通细则**：
   - Go 端（`nacos-sdk-go/v2`，gRPC `port+1000=9848`）与 Python 端（HTTP v1 `8848`）统一使用 `ephemeral=true`、`groupName=DEFAULT_GROUP`，`namespaceId` 为空时**不传或传 `""`**；Go SDK 必须显式设置 `LogDir: "/tmp/nacos/log"`、`CacheDir: "/tmp/nacos/cache"`、`NotLoadCacheAtStart: true`（注意 `SelectInstances` 在 0 个健康实例时返回 `error`，需转入网关 `gobreaker` 失败计数）；
   - Python 端 `POST /nacos/v1/ns/instance`、`GET /nacos/v1/ns/instance/list` 与 `DELETE /nacos/v1/ns/instance` 的 query 参数均传裸服务名 `serviceName=<service>`、`groupName=DEFAULT_GROUP`、`ephemeral=true`；而 `PUT /nacos/v1/ns/instance/beat` 的 `beat` JSON 必须完整包含 `ip`、`port`、`"cluster": "DEFAULT"`（不能用 `"clusterName"`）、`"serviceName": "DEFAULT_GROUP@@<service>"`、`"weight": 1`、`"scheduled": true`，若返回 `code == 20404` 或非 200 须立即重新调用 `POST /nacos/v1/ns/instance` 注册；查询 `/instance/list` 遇到 HTTP `404` 视为空列表并过滤 `healthy && enabled`；读取 `NACOS_ADDR` 时剥离可能存在的 `http://` 前缀；当 `NACOS_DEREGISTER_ON_EXIT=false` 时退出跳过注销。
-- **服务发现双模式**：所有服务支持 `DISCOVERY_MODE=nacos|static`。当为 `static` 时，直接使用环境变量 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`、`JUDGE_SERVICE_URL`。
+- **服务发现模式**：所有服务支持 `DISCOVERY_MODE=nacos|static`。当为 `static` 时，直接使用环境变量 `PROBLEM_SERVICE_URL`、`AI_AGENT_SERVICE_URL`、`JUDGE_SERVICE_URL`。
 - **端口读取规则**：所有微服务进程内部固定监听 `SERVICE_PORT`（默认对应上表容器端口），禁止读取 `GATEWAY_PORT`/`PROBLEM_SERVICE_PORT` 等宿主机映射变量作为监听端口。
 
 ---
@@ -61,7 +61,7 @@
 1. **预置演示账号**：
    - `admin` / `Admin@2026`（`role: "admin"`）
    - `student1` / `Student@2026`（`role: "user"`）
-   - 数据库初始化脚本写入哨兵值 `__SEED_ON_BOOT__`，由 `gateway-auth` 启动时幂等替换为标准 `bcrypt($2a$10$)` 哈希。
+   - 数据库初始化脚本写入初始占位密码 `__SEED_ON_BOOT__`，由 `gateway-auth` 启动时幂等替换为标准 `bcrypt($2a$10$)` 哈希。
 2. **JWT 规范**（`gateway-auth` 签发与校验）：
    - 算法：`HS256`，密钥读取 `JWT_SECRET`，有效期读取 `JWT_EXPIRE_HOURS`（默认 `24` 小时）。
    - Claims 字段（Go 端请使用自定义 Struct 定义 `Sub int64`、`Username string`、`Role string`、`Exp int64`，避免和标准 `RegisteredClaims.Subject` 字符串类型冲突）：
@@ -243,7 +243,7 @@
     1. 校验 `X-User-Id` 为正整数（否则 HTTP `401` + `40101`）；
     2. **在检查 Redis 缓存与创建 SSE `StreamingResponse` 之前**，先调用 `GET /internal/v1/submissions/{submission_id}/detail`：若不存在直接返回 HTTP `404` JSON `40401`；若 `detail.user_id != X-User-Id && X-User-Role != "admin"` 直接返回 HTTP `403` JSON `40301`；
     3. 仅当提交已达终态（`AC/WA/TLE/MLE/RE/CE/SE`）且非多轮追问（`history` 为空）时检查 Redis 缓存 `oj:ai:cache:{sha256}`（Key 计算公式：`sha256(f"{runtime_mode}:{diagnose_mode}:{model}:{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}:{fail_sig}:{err_sig}")`，存入统一 JSON `{"analysis": "...", "suggested_code": "...", "tool_trace": [...], "mock": false, "mode": "fix", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}` 供流式/非流式共用）；
-    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ..., "mode": ..., "usage": ...}`；未命中缓存时运行工具调用闭环（初始 Prompt 仅向模型传 `submission_id`、`user_question` 与工具定义而不提前塞入源码全文，待模型调用 `get_submission_context` 时工具执行器强制校验 `args["submission_id"] == req.submission_id` 防 Prompt 注入 IDOR 并用 `<untrusted_student_code>` 标签隔离用户代码，随后按需联动 `run_dry_judge`，默认上限 `AI_MAX_DRY_RUN_CALLS=2`，`hint` 模式上限 `1`）。
+    4. 若 `stream: true`，**在发起任何 LLM 或 `dry-run` 调用前**立即返回 `StreamingResponse`（附加 `Cache-Control: no-cache`、`X-Accel-Buffering: no`）。命中缓存时在生成器内直接输出 `token` + `done {"cached": true, "mock": ..., "mode": ..., "usage": ...}`；未命中缓存时运行工具调用流程（初始 Prompt 仅向模型传 `submission_id`、`user_question` 与工具定义而不提前塞入源码全文，待模型调用 `get_submission_context` 时工具执行器强制校验 `args["submission_id"] == req.submission_id` 防 Prompt 注入越权并用 `<untrusted_student_code>` 标签隔离用户代码，随后按需联动 `run_dry_judge`，默认上限 `AI_MAX_DRY_RUN_CALLS=2`，`hint` 模式上限 `1`）。
   - Request（`user_question` 可选默认 `""`；`stream` 可选默认 `true`；`mode` 可选 `"fix"` | `"hint"` 默认 `"fix"`；`history` 可选多轮历史，最多接收 10 条、实际保留最后 6 条非空消息，每条内容截断至 2000 字符）:
     ```json
     {
