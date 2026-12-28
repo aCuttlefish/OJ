@@ -104,5 +104,7 @@ cd frontend && npm install && npm run build
 - [02 软件体系结构设计](docs/02-architecture.md)
 - [03 接口与消息契约](docs/03-api-contract.md)
 - [04 体系结构分析与评估](docs/04-evaluation-plan.md)
-- [05 部署与运维指南](docs/05-deployment-guide.md)
+- [05 Docker 容器化部署文档](docs/05-deployment-guide.md)
 - [06 软件详细设计](docs/06-detailed-design.md)
+- [07 源码结构文档](docs/07-source-structure.md)
+- [08 云端部署文档](docs/08-cloud-deployment.md)
