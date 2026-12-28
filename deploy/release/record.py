@@ -58,11 +58,14 @@ def stage(name):
 
 def save(name):
     log(stamp())
-    for _ in range(2):
+    for attempt in range(2):
         if screen.capture(OUT / (name + ".png")):
+            log(name + "   " + screen.diagnostic)
             return
-        print("请将本次部署窗口保持在前台，正在重试截图。", flush=True)
-        time.sleep(2)
+        log(screen.diagnostic)
+        if attempt == 0:
+            print("请将本次部署窗口保持在前台，正在重试截图。", flush=True)
+            time.sleep(2)
     log(name + " 窗口未能截取，保留该步骤命令输出。")
 
 
@@ -103,9 +106,7 @@ def verify_public():
     save(name)
 
 
-def deploy(key):
-    flags = ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=12",
-             "-o", "ServerAliveInterval=20", "-o", "StrictHostKeyChecking=accept-new", "-i", str(key)]
+def prepare():
     archive = OUT / pack.NAME
     script = OUT / "node.sh"
     script.write_bytes((HERE / "node.sh").read_bytes().replace(b"\r\n", b"\n"))
@@ -116,7 +117,13 @@ def deploy(key):
     log(output.getvalue().strip())
     save("01-源码打包")
     if not (OUT / "01-源码打包.png").is_file():
-        raise RuntimeError("截图预检失败，未连接服务器。请保持独立终端在前台，用经典控制台重试。")
+        raise RuntimeError("截图预检失败，未连接服务器。请查看执行记录中的原因。")
+    return archive, script
+
+
+def deploy(key, archive, script):
+    flags = ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=12",
+             "-o", "ServerAliveInterval=20", "-o", "StrictHostKeyChecking=accept-new", "-i", str(key)]
     for role, ip in HOSTS.items():
         name = f"0{1+role}-上传并核验ECS-{role}"
         stage(name)
@@ -166,7 +173,7 @@ def deploy(key):
     if screen.capture_site(OUT / "11-公网题库.png"):
         log(stamp() + "   已保存 11-公网题库.png，请检查页面是否加载完整。")
     else:
-        log("未截取到本次浏览器窗口，请保留公网接口核验结果。")
+        log("未截取到本次浏览器窗口，请保留公网接口核验结果。无需重复部署。")
 
 
 def bundle():
@@ -186,21 +193,24 @@ def main():
     if os.name != "nt" or not all(shutil.which(x) for x in ("ssh", "scp")):
         raise SystemExit("需要 Windows 及系统自带的 OpenSSH 客户端。")
     print("本次会在两台 ECS 重新构建、替换 OJ 应用并截图，可能短暂中断。数据库和中间件保留。")
-    print("请选择组员密钥。不要将密钥放进仓库，运行时请保持本窗口在前台。")
-    key = choose_key()
-    if not key.is_file() or key.suffix.lower() != ".pem":
-        raise SystemExit("没有选择有效的 PEM 文件。")
+    print("先进行本机截图预检，成功后再选择密钥。运行时请保持本窗口在前台。")
     OUT.mkdir()
     screen.start_console()
     rc = 0
     try:
-        deploy(key)
+        archive, script = prepare()
+        print("截图预检通过。选择 PEM 后会实际替换两台 ECS 上的应用，取消则不连接。")
+        key = choose_key()
+        if not key.is_file() or key.suffix.lower() != ".pem":
+            raise SystemExit("没有选择有效的 PEM 文件。")
+        deploy(key, archive, script)
         log("部署和公网接口验证完成。")
     except (Exception, KeyboardInterrupt) as exc:
         rc = 1
         reason = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
         log("本次流程未完成，请核对最后一步输出。 " + reason)
-        save("19-执行中断")
+        if (OUT / "01-源码打包.png").is_file():
+            save("19-执行中断")
     finally:
         path = bundle()
         print("截图与执行记录保存在", path, flush=True)
