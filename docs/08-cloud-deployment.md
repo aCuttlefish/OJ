@@ -137,9 +137,9 @@ docker compose -f deploy/docker-compose.judge-node.yml --env-file .env up -d --b
 
 ![双节点容器运行状态与健康检查快照](images/docker-deploy/02_docker_containers_health.png)
 
-### 6.2 Nacos 服务注册列表
+### 6.2 Nacos 服务注册与动态配置
 
-4 个微服务均已注册至 `DEFAULT_GROUP`，健康实例数均为 `1`：
+4 个微服务均已注册至 `DEFAULT_GROUP`，健康实例数均为 `1`；同时可在 Nacos 配置管理中维护 `ai-agent-llm.json`（`DEFAULT_GROUP`），通过 `api_key_env` 引用环境变量名实现 `ai-agent` 默认模型的零重启热更新：
 
 ![Nacos 服务列表](images/cloud-20261228/nacos_services.png)
 
@@ -178,6 +178,14 @@ docker compose -f deploy/docker-compose.app.yml --env-file .env restart gateway-
 
 ### 常见问题
 
-- **Docker Hub 拉取超时**：确认 `/etc/docker/daemon.json` 已配置可用镜像源并重启 `docker`。
-- **OpenGauss 兼容模式报错**：初始化脚本 `deploy/sql/bootstrap_opengauss.sh` 自动创建 `DBCOMPATIBILITY = 'PG'` 数据库，并使用 `GS_HOST_AUTH_METHOD=md5` 兼容 Go `lib/pq`；若旧数据卷初始化失败，需清理旧卷后重启。
-- **ECS-2 无法构建镜像**：ECS-2 无公网出口，改在构建机打包后通过 `docker save` / `docker load` 或 SWR 分发。
+**Q1：Docker Hub 拉取镜像超时怎么办？**  
+确认 `/etc/docker/daemon.json` 已配置可用镜像加速源，然后执行 `systemctl daemon-reload && systemctl restart docker` 后重试拉取。
+
+**Q2：OpenGauss 提示兼容模式错误或空字符串写入失败怎么办？**  
+首次启动时由 `deploy/sql/bootstrap_opengauss.sh` 自动创建 `DBCOMPATIBILITY = 'PG'` 数据库，并配置 `GS_HOST_AUTH_METHOD=md5` 兼容 Go `lib/pq`。若旧数据卷曾以错误参数初始化，需清理旧数据卷（`docker compose down -v`）后重新启动。
+
+**Q3：ECS-2 没有公网出口，无法执行 `--build` 怎么办？**  
+在具备公网的 ECS-1 或本地构建完成后，执行 `docker save judge-worker:v1.0 | gzip > judge-worker.tar.gz`，通过 `scp` 传至 ECS-2 执行 `docker load -i judge-worker.tar.gz`，再去掉 `--build` 启动；也可推送至华为云 SWR 后在 ECS-2 执行 `docker compose pull`。
+
+**Q4：修改 Nacos 的 `ai-agent-llm.json` 后未立即生效怎么办？**  
+`ai-agent` 默认每 5 秒轮询一次 Nacos 配置；请检查 Data ID（`ai-agent-llm.json`）、Group（`DEFAULT_GROUP`）与 JSON 语法是否正确，并确认 `api_key_env` 指向的环境变量已注入 `oj-ai-agent` 容器。可通过 `GET /api/v1/ai/models` 查看 `config_source` 是否为 `nacos`。

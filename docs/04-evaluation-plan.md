@@ -6,23 +6,8 @@
 
 ## 1. ATAM 质量属性效用树（Utility Tree）
 
-```text
-系统总体效用
-├── 性能 (Performance)
-│   ├── 热点读取延迟: 题库高频查询响应时间 [H, M] -> Redis 缓存
-│   └── 峰值提交延迟: 并发提交接口快速响应 [H, H] -> RabbitMQ 异步解耦
-├── 可扩展性 (Scalability)
-│   └── 判题吞吐扩展: 高峰期仅扩容判题容器即可线性提速 [H, H] -> 无状态 Worker + 竞争消费
-├── 可用性与容错 (Availability)
-│   └── 局部故障隔离: AI Agent 或外部 LLM 挂掉不影响主判题链路 [H, H] -> 熔断器 + 独立超时
-├── 安全性与资源隔离 (Security & Isolation)
-│   ├── 不可信代码防护: 死循环/爆内存代码不拖垮 Web 与宿主机 [H, H] -> prlimit + 容器限额 + 最小环境变量白名单
-│   └── AI 诊断越权防护: Prompt 注入不能读取其他用户提交 [H, M] -> 开流前归属校验 + 工具参数锁
-├── 可测试性 (Testability)
-│   └── 离线 Agent 验证: 无外网/API Key 时仍可验证工具调用 [H, M] -> Mock Agent + 可注入下游传输层
-└── 可修改性 (Modifiability)
-    └── 异构扩展: 独立替换 AI 模型或新增判题语言不影响其他服务 [M, M] -> REST 契约 + 异构微服务
-```
+![ATAM 质量属性效用树](images/diagrams/atam_utility_tree.png)
+
 *注：`[重要性, 实现难度]` 取值 `H`（高）、`M`（中）、`L`（低）。*
 
 ---
@@ -38,8 +23,8 @@
 | **S5** | **可修改性/缓存性能** | 重复请求同一道题与相同错误代码的 AI 诊断 | 高频访问场景 | `problem-submission` & `ai-agent` | Redis 缓存命中后，题目详情延迟显著下降，AI 诊断响应由数秒降至几十毫秒，LLM Token 消耗归零 | 旁路缓存（Cache-Aside） |
 | **S6** | **可用性（LLM 降级）** | 云端 LLM 超时、限流、鉴权失败或断网 | 主干服务正常、用户正在请求 AI 诊断 | `ai-agent` | 在 `LLM_TIMEOUT_SECONDS` 内结束等待；流式先输出规则摘要再发 `error{50302}`，非流式返回 HTTP 200 + `code:50302`；看题、提交和判题不可用率为 0% | 独立超时 + 规则降级 + 降级结果不缓存 |
 | **S7** | **安全性（访问控制）** | 用户 A 请求用户 B 的 `submission_id`，或在提问中诱导模型查询其他提交 | AI 诊断请求到达、尚未开启 SSE | `ai-agent` | 越权请求在开流前返回 403 + `40301`；模型篡改工具参数时执行器拒绝调用，其他提交内容不进入模型上下文 | 前置归属校验 + `submission_id` 一致性校验（防越权） |
-| **S8** | **可测试性** | 无外网、无 API Key、无真实 Redis | 本地单测或离线环境验证 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具调用流程；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 58 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
-| **S9** | **可修改性** | 更换 OpenAI 兼容模型供应商或增加新工具 | 服务配置/代码演进 | `ai-agent` | 换供应商只改 `LLM_BASE_URL`、`LLM_MODEL`；新增工具主要局限于 schema 与执行分支，SSE 事件协议不变 | OpenAI 兼容适配器 + 统一 ToolExecutor |
+| **S8** | **可测试性** | 无外网、无 API Key、无真实 Redis | 本地单测或离线环境验证 | `ai-agent` | `LLM_MOCK_MODE=true` 时仍调用真实 `dry-run` 完成工具调用流程；自动化测试用注入的 HTTP Transport、MemoryCache 与假 LLM 覆盖 61 个用例 | 依赖注入 + 确定性 Mock Agent + Redis fail-open |
+| **S9** | **可修改性** | 更换/新增 OpenAI 兼容模型供应商或增加新工具 | 服务运行期配置变更或代码演进 | `ai-agent` | 运行期修改 Nacos `ai-agent-llm.json` 约 5s 热更新生效且无需重启容器；前端通过 `GET /api/v1/ai/models` 切换模型，新增工具仅需扩展 schema 与执行分支，SSE 协议不变 | Nacos 动态配置 + OpenAI 兼容适配器 + 统一 ToolExecutor |
 
 ---
 

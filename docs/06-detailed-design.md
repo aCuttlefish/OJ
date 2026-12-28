@@ -13,50 +13,7 @@
 
 ### 1.1 实体关系图（E-R Diagram）
 
-```mermaid
-erDiagram
-    USERS ||--o{ SUBMISSIONS : "submits"
-    PROBLEMS ||--o{ SUBMISSIONS : "has"
-
-    USERS {
-        BIGSERIAL id PK
-        VARCHAR_64 username UK
-        VARCHAR_255 password_hash
-        VARCHAR_16 role
-        TIMESTAMPTZ created_at
-    }
-
-    PROBLEMS {
-        BIGSERIAL id PK
-        VARCHAR_128 title
-        VARCHAR_16 difficulty
-        TEXT description
-        TEXT input_desc
-        TEXT output_desc
-        TEXT sample_cases_json
-        TEXT test_cases_json
-        INT time_limit_ms
-        INT memory_limit_mb
-        TIMESTAMPTZ created_at
-    }
-
-    SUBMISSIONS {
-        BIGSERIAL id PK
-        BIGINT user_id FK
-        BIGINT problem_id FK
-        VARCHAR_16 language
-        TEXT code
-        VARCHAR_16 status
-        INT time_ms
-        INT memory_kb
-        INT passed_cases
-        INT total_cases
-        TEXT error_output
-        TEXT failed_case_json
-        TIMESTAMPTZ created_at
-        TIMESTAMPTZ updated_at
-    }
-```
+![OpenGauss 5.0 核心数据库 E-R 关系图](images/diagrams/er_diagram.png)
 
 ### 1.2 数据字典
 
@@ -122,19 +79,13 @@ erDiagram
      4. `BlockInternal`：拦截 `/internal/*` 返回 `40301`；
      5. `JWTAuth`：按 `Method + Path` 精准匹配白名单，其余路由校验 Bearer JWT 并将 `Sub/Username/Role` 注入 `X-User-*` 头；
      6. `RateLimiter`：针对 `POST /api/v1/submissions` 与 `POST /api/v1/ai/diagnose` 执行 Redis **Lua + ZSET 原子滑动窗口限流**（60 秒窗口，避免固定窗口边界突增）；Redis 故障时降级为本地内存滑动窗口限流。
-   - `internal/proxy`：Nacos 服务发现（`SelectInstances` 轮询）+ `TwoStepCircuitBreaker` + `httputil.ReverseProxy`（`MaxIdleConns: 200`、`MaxIdleConnsPerHost: 100`；对 `ai-agent` 设 `FlushInterval: -1`、`DisableCompression: true`、`ResponseHeaderTimeout: 60s`）。
+   - `internal/proxy`：Nacos 服务发现（`SelectInstances` 轮询）+ `gobreaker.TwoStepCircuitBreaker` + `httputil.ReverseProxy`（`MaxIdleConns: 200`、`MaxIdleConnsPerHost: 100`；对 `ai-agent` 设 `FlushInterval: -1`、`DisableCompression: true`、`ResponseHeaderTimeout: 60s`）。
 
-2. **熔断状态机（`TwoStepCircuitBreaker`）**：
+![gateway-auth 请求处理与熔断代理流程](images/diagrams/gateway_middleware.png)
 
-```mermaid
-stateDiagram-v2
-    [*] --> Closed
-    Closed --> Open : "连续传输失败/0实例/>=500响应 >= 3次\n(4xx不计入失败)"
-    Open --> HalfOpen : "冷却窗口到期 (15s)"
-    Open --> Open : "快速失败返回 HTTP 503 (code=50301)"
-    HalfOpen --> Closed : "探测请求收到 <500 响应头 (done(true))"
-    HalfOpen --> Open : "探测请求异常或 >=500 (done(false))"
-```
+2. **熔断状态机（`gobreaker.TwoStepCircuitBreaker`）**：
+
+![gateway-auth 熔断器状态转换](images/diagrams/circuit_breaker.png)
 
 ### 2.2 `problem-submission`（Go 1.22 / Gin）
 
@@ -146,21 +97,11 @@ stateDiagram-v2
    - `mq` 启动和重连时声明持久化交换机、队列与绑定。每条持久化消息开启 mandatory 和发布确认，收到确认且未被退回才返回 202。失败时只把仍为 `PENDING` 的记录标为 `SE`。数据库与消息队列各自提交，进程在两者之间退出仍可能留下待判记录。
    - `discovery` 支持 Nacos 临时实例注册、启动重试及退出注销。静态模式跳过注册。`/health` 同时检查数据库、Redis 和消息通道，`/metrics` 按路由模板聚合请求数与耗时。
 
+![Redis 热点缓存与异常防护机制](images/diagrams/cache_protection.png)
+
 2. **提交记录状态机**：
 
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING : "POST /submissions 写库并投递 MQ"
-    PENDING --> SE : "MQ 投递失败"
-    PENDING --> JUDGING : "judge-worker 消费任务开始"
-    JUDGING --> CE : "C++ g++ 编译失败"
-    JUDGING --> TLE : "超过 time_limit_ms / SIGXCPU"
-    JUDGING --> MLE : "超出 memory_limit_mb / OOM 信号"
-    JUDGING --> RE : "非0退出码 / 运行异常"
-    JUDGING --> WA : "输出与期望不一致"
-    JUDGING --> AC : "全部隐藏用例通过"
-    JUDGING --> SE : "沙箱异常或超时补偿 (>5min)"
-```
+![提交记录状态流转](images/diagrams/submission_state.png)
 
 ### 2.3 `ai-agent`（Python 3.11 / FastAPI）
 
@@ -179,7 +120,7 @@ stateDiagram-v2
 | 层 | 模块 | 说明 |
 | :--- | :--- | :--- |
 | 接口层 | `main.py` | 路由、依赖组装、生命周期管理、SSE 响应构造 |
-| 业务编排 | `service.py`、`agent.py` | 缓存 Key、错误映射、Mock/真实 LLM 两条执行路径 |
+| 业务编排 | `service.py`、`agent.py`、`llm_config.py` | 缓存 Key、错误映射、Nacos 动态模型配置热更新（5s 轮询）、Mock/LLM 执行路径 |
 | 工具与客户端 | `tools.py`、`clients.py`、`llm.py` | 工具执行器、下游 HTTP 客户端、LLM 流式客户端 |
 | 基础设施适配 | `nacos.py`、`resolver.py`、`cache.py` | 服务注册/发现、Redis 缓存 |
 | 公共组件 | `envelope.py`、`errors.py`、`observability.py`、`sse.py` | 响应信封、全局异常处理、指标与日志、事件编码 |
@@ -231,23 +172,7 @@ class AgentResult:
 
 第 3、4 步必须发生在开流之前：SSE 一旦发送响应头，HTTP 状态码已经确定，无法再用标准 403/404 信封拒绝越权请求。
 
-```mermaid
-flowchart TD
-    Req["POST /api/v1/ai/diagnose"] --> Auth["校验 X-User-Id 为正整数<br/>(失败 -> HTTP 401 40101)"]
-    Auth --> Fetch["调用 /internal/v1/submissions/{id}/detail"]
-    Fetch --> Exist{"提交是否存在且属于当前用户/admin?"}
-    Exist -- "不存在" --> E404["返回 HTTP 404 JSON (40401)"]
-    Exist -- "越权" --> E403["返回 HTTP 403 JSON (40301)"]
-    Exist -- "通过" --> IsTerm{"是否终态且命中 Redis 缓存?"}
-    IsTerm -- "是" --> Replay["开启 SSE 流 / 返回 JSON<br/>回放缓存 token + done(cached=true)"]
-    IsTerm -- "否" --> StreamStart["若 stream=true 立即返回 SSE 响应头<br/>(未在初始Prompt塞代码全文)"]
-    StreamStart --> Mode{"LLM_MOCK_MODE?"}
-    Mode -- "true" --> MockLoop["发 tool_call/result(上下文) -> 调 dry-run -> 流式输出"]
-    Mode -- "false" --> LLMLoop["多轮 Tool Calling (<=4轮)<br/>仅在工具调用验证后流式输出"]
-    LLMLoop -- "超时/限流" --> Degrade["发规则诊断摘要 token + event:error(50302)"]
-    LLMLoop -- "成功" --> SaveCache["若终态则写入 oj:ai:cache:{sha256} + done"]
-    MockLoop --> SaveCache
-```
+![AI Debug Agent 工具调用与诊断编排流程](images/diagrams/ai_agent_flow.png)
 
 #### 2.3.5 Function Calling 工具契约
 
@@ -300,7 +225,7 @@ flowchart TD
 
 #### 2.3.10 测试设计
 
-当前 58 个 `pytest` 用例覆盖：
+当前 61 个 `pytest` 用例覆盖：
 
 | 测试文件 | 覆盖点 |
 | :--- | :--- |
@@ -311,6 +236,7 @@ flowchart TD
 | `test_tools.py` | `submission_id` 一致性校验、语言/代码校验、题目限制沿用、可选期望输出 |
 | `test_health_metrics.py` | `/health` 降级语义、必需指标与路由模板标签 |
 | `test_nacos_discovery.py` | 注册/心跳字段、`public` 规范化、重注册、健康过滤与轮询 |
+| `test_dynamic_llm_config.py` | Nacos `ai-agent-llm.json` 轮询热更新、`api_key_env` 解析、异常配置回退与 `GET /api/v1/ai/models` |
 
 #### 2.3.11 配置项
 
@@ -342,36 +268,9 @@ flowchart TD
      - 编译阶段（C++）施加 `prlimit --cpu --as=448MB --fsize=16MB`，执行阶段（Python/C++）使用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576`（Python 虚拟内存下限 `192/+64MB`，C++ 下限 `64/+32MB`，上限 `448MB`；严禁多线程下使用 `preexec_fn`）；`stdout` 读取最多 `1MB` 用于完整答案比对，展示字段仍截断至 `64KB`，并通过 `os.wait4` 读取单次精确 `memory_kb`，结合 `ru_maxrss` 与 `MemoryError`/`std::bad_alloc` 判定 `MLE`。
    - `app/sandbox/comparator.py`：逐行 `rstrip()` 去尾部空白对比，首个失败即停并截断构造 1-based `failed_case`。
 
-2. **判题沙箱执行算法流程**：
+2. **判题沙箱隔离与执行策略**：
 
-```mermaid
-flowchart TD
-    Task["收到 MQ 任务 / dry-run 请求"] --> Sem["获取 Semaphore(JUDGE_CONCURRENCY)"]
-    Sem --> Dir["创建唯一临时目录 /tmp/oj_judge_*"]
-    Dir --> Lang{"语言 == cpp?"}
-    Lang -- "是" --> Compile["g++ -O2 编译 (干净env, prlimit --as=448MB --fsize=16MB)"]
-    Compile --> CompileOK{"编译成功?"}
-    CompileOK -- "否" --> RetCE["返回 CE + 截断编译 stderr"]
-    CompileOK -- "是" --> LoopCases["逐个运行测试用例 (1..N)"]
-    Lang -- "否" --> LoopCases
-    LoopCases --> Run["prlimit --cpu=ceil(ms/1000)+1 --as=按语言余量(上限448MB) --fsize=1MB<br/>干净env + 文件重定向 + os.wait4 / wall-clock监控"]
-    Run --> CheckSig{"超时或 SIGXCPU/SIGKILL (>=time_limit_ms)?"}
-    CheckSig -- "是" --> StopTLE["记录当前 1-based failed_case -> 返回 TLE"]
-    CheckSig -- "否" --> CheckMLE{"ru_maxrss 超限 / MemoryError / bad_alloc?"}
-    CheckMLE -- "是" --> StopMLE["记录 failed_case -> 返回 MLE"]
-    CheckMLE -- "否" --> CheckExit{"退出码 != 0?"}
-    CheckExit -- "是" --> StopRE["记录 failed_case + stderr -> 返回 RE"]
-    CheckExit -- "否" --> Compare{"逐行 rstrip 比对一致 (<=1MB 全量比对)?"}
-    Compare -- "否" --> StopWA["记录 failed_case -> 返回 WA"]
-    Compare -- "是" --> Next{"还有下一组用例?"}
-    Next -- "是" --> LoopCases
-    Next -- "否" --> RetAC["返回 AC (汇总最大 time_ms / memory_kb)"]
-    RetCE --> Clean["finally 清理临时目录 & 释放 Semaphore"]
-    StopTLE --> Clean
-    StopRE --> Clean
-    StopWA --> Clean
-    RetAC --> Clean
-```
+![判题沙箱资源限制与隔离流程](images/diagrams/sandbox_defense.png)
 
 ---
 
