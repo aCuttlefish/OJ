@@ -1,162 +1,183 @@
 # 05 Docker 容器化部署文档
 
-本文档说明 `oj-microservices` 的本地 Docker 部署所需环境、包含的组件、分步启动流程、成功后的验证方式与常见排错。华为云双节点部署见 [08 云端部署文档](08-cloud-deployment.md)。
+本文以一台 Linux 主机为例，说明如何从源码构建镜像、启动系统、验证判题与诊断链路，并单独更新 AI 服务。默认单机部署包含 **11 个容器**，其中判题服务为 1 个副本。华为云双机部署使用单独的判题节点和负载均衡入口，详见 [08 云端部署文档](08-cloud-deployment.md)。
 
----
+## 1. 环境与镜像设计
 
-## 1. 环境要求
+项目部署记录使用 Ubuntu 22.04 LTS、4 vCPU、8 GiB 内存、Docker Engine 29.8.2、Docker Compose v5.5.1。单机复现建议预留 20 GiB 可用磁盘，使用支持 BuildKit 的 Docker Engine 和 Compose v2 命令。下文命令在 Bash 中执行，Windows 可使用已接入 Docker Desktop 的 WSL 2。
 
-| 项目 | 最低版本 / 规格 | 实测版本 | 说明 |
-| :--- | :--- | :--- | :--- |
-| 操作系统 | Ubuntu 22.04 LTS / Windows 10+（WSL 2）/ macOS 13+ | Ubuntu 22.04 LTS | Windows 建议启用 Docker Desktop WSL 2 后端 |
-| CPU / 内存 / 磁盘 | 4 vCPU / 8 GiB RAM / 20 GiB 可用磁盘 | 4 vCPU / 8 GiB | OpenGauss 默认上限已限制为 3 GiB |
-| Docker Engine | `>= 24.0` | `29.8.2` | 需支持多阶段构建与 `mem_limit` / `pids_limit` |
-| Docker Compose | `>= v2.20`（`docker compose` 插件） | `v5.5.1` | 需支持 `--scale` 与 `--env-file` |
-| Git | `>= 2.30` | `2.34+` | 用于拉取项目源码 |
+### 1.1 五个自研镜像
 
----
+| 服务 | 封装方式 | 容器端口 | 记录的镜像体积 | 设计考虑 |
+| --- | --- | --- | --- | --- |
+| [gateway-auth](../services/gateway-auth/Dockerfile) | Go 1.22 编译，Alpine 3.19 运行 | 8080 | 45.2 MB | 只复制编译产物到运行阶段，以普通用户运行 |
+| [problem-submission](../services/problem-submission/Dockerfile) | Go 1.22 编译，Alpine 3.19 运行 | 8081 | 39.5 MB | 分离编译环境与运行环境，独立更新题库和提交逻辑 |
+| [ai-agent](../services/ai-agent/Dockerfile) | Python 3.11 slim、FastAPI、Uvicorn | 8082 | 237 MB | 先安装依赖再复制应用，修改诊断策略可复用依赖层 |
+| [judge-worker](../services/judge-worker/Dockerfile) | Python 3.11 slim、g++、prlimit | 8083 | 577 MB | 普通用户执行，单副本限制为 1 CPU、512 MiB 和 128 个进程，不占用固定宿主机端口 |
+| [frontend](../frontend/Dockerfile) | Node 20 编译，Nginx 1.25 提供静态文件和反向代理 | 80 | 76.0 MB | 前端运行时无需 Node 开发工具 |
 
-## 2. 有什么（组件与镜像清单）
+下图整理自云端 ECS-1 的镜像清单，用于比较五个构建产物。左侧仓库名和标签标识镜像，镜像体积衡量存储开销。各容器实际占用内存要在运行时另行观察。
 
-本地编排包含 **5 个自研应用镜像** 与 **6 个开源基础设施 / 监控镜像**，均运行在隔离网络 `oj-net` 内。
+![ECS-1 镜像列表与五个应用镜像的体积对比](images/docker-deploy/01_docker_images_build.png)
 
-### 2.1 自研服务镜像
+### 1.2 六个依赖组件
 
-| 服务 | 基础镜像 | 运行用户 | 容器端口 | 实测体积 | 安全与资源配置 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `problem-submission` | `golang:1.22-alpine` -> `alpine:3.19` | `oj` | `8081` | `39.5 MB` | 多阶段构建，仅含静态二进制与 CA 证书 |
-| `gateway-auth` | `golang:1.22-alpine` -> `alpine:3.19` | 非 root | `8080` | `45.2 MB` | 多阶段构建，内置连接池上限与熔断器 |
-| `frontend` | `node:20-alpine` -> `nginx:1.25-alpine` | Nginx | `80` | `76.0 MB` | 无外部 CDN 依赖，动态 DNS 与无缓冲 SSE |
-| `ai-agent` | `python:3.11-slim` | 非 root | `8082` | `237 MB` | 不直连数据库/MQ，通过内部令牌与 Nacos 配置运行 |
-| `judge-worker` | `python:3.11-slim` + `g++` + `prlimit` | `ojjudge` | `8083`（仅 `expose`） | `577 MB` | `mem_limit: 512m`、`pids_limit: 128`、`no-new-privileges` |
+[基础设施编排](../deploy/docker-compose.infra.yml)定义 openGauss、Redis、RabbitMQ 和 Nacos。[应用编排](../deploy/docker-compose.app.yml)定义五个自研服务和两个监控组件。单机各容器加入 `oj-net`，使用服务名和容器端口互通。两份文件合并后，Compose 才能解析应用对基础设施的依赖。
 
-### 2.2 基础设施与监控镜像
+| 组件 | 镜像 | 默认宿主机端口 | 用途 |
+| --- | --- | --- | --- |
+| openGauss | `opengauss/opengauss:5.0.0` | 5432 | 持久化用户、题目及提交记录 |
+| Redis | `redis:7-alpine` | 6379 | 缓存、限流、幂等控制 |
+| RabbitMQ | `rabbitmq:3.13-management-alpine` | 5672、15672 | 判题任务队列、管理控制台 |
+| Nacos | `nacos/nacos-server:v2.3.2` | 8848、9848 | 服务注册发现、模型配置 |
+| Prometheus | `prom/prometheus:v2.53.0` | 9090 | 采集服务的 `/metrics` |
+| Grafana | `grafana/grafana:11.1.0` | 3001 | 宿主机 3001 映射至容器 3000，供浏览器查看监控 |
 
-| 组件 | 镜像 / 版本 | 默认端口 | 用途 |
-| :--- | :--- | :--- | :--- |
-| OpenGauss | `opengauss/opengauss:5.0.0` | `5432` | 存储用户、106 道题目与提交记录 |
-| Redis | `redis:7-alpine` | `6379` | 热点缓存、防重幂等锁、滑动窗口限流与 AI 缓存 |
-| RabbitMQ | `rabbitmq:3.13-management-alpine` | `5672` / `15672` | 异步判题队列 `oj.judge.queue` 与管理控制台 |
-| Nacos | `nacos/nacos-server:v2.3.2` | `8848` / `9848` | 服务注册发现与 `ai-agent-llm.json` 动态配置 |
-| Prometheus | `prom/prometheus` | `9090` | 定时采集 4 个后端服务的 `/metrics` 指标 |
-| Grafana | `grafana/grafana` | `3001` | 监控面板可视化 |
+## 2. 准备源码和运行配置
 
-![Docker 镜像列表与自研服务体积对比](images/docker-deploy/01_docker_images_build.png)
+### 2.1 确认版本与源码归档
 
----
-
-## 3. 怎么一步步本地部署
-
-### 第 1 步：克隆仓库并准备环境变量
+首次获取仓库时执行以下命令。已有工作副本时从仓库根目录开始，先检查工作区和提交号。
 
 ```bash
-git clone https://github.com/aCuttlefish/OJ.git
+git clone --branch main https://github.com/aCuttlefish/OJ.git
 cd OJ
-cp .env.example .env
+git status --short
+git rev-parse HEAD
+git archive --format=zip --prefix=OJ/ -o "../OJ-$(git rev-parse --short HEAD).zip" HEAD
 ```
 
-打开 `.env` 按需修改数据库密码、`JWT_SECRET`、`INTERNAL_API_TOKEN`。  
-如果没有大模型 API Key（或需要在离线环境下演示），确认设置：
+归档仅包含当前提交中受 Git 跟踪的文件。Docker 构建读取工作目录，因此要确认构建所用源码和归档一致。将运行环境使用的密钥保留在归档外。解压归档复现时进入其中的 `OJ/` 目录，跳过 Git 操作。
 
-```env
-LLM_MOCK_MODE=true
+### 2.2 选择诊断模式
+
+```bash
+test -f .env || cp .env.example .env
+chmod 600 .env
+docker --version
+docker compose version
 ```
 
-如需接入真实大模型，设为 `LLM_MOCK_MODE=false`，并填写 `DEEPSEEK_API_KEY` 或 `Qwen_API_KEY`。
+在 `.env` 中设置数据库、Redis、RabbitMQ 和 Grafana 的密码，以及 `JWT_SECRET`、`INTERNAL_API_TOKEN`。本地单机沿用 `DISCOVERY_MODE=nacos`、`PROMETHEUS_CONFIG=./prometheus/prometheus.yml`，注册 IP 留空。下列模式任选其一。
 
-### 第 2 步：启动基础设施并等待健康
+| 模式 | 配置 | 可验证的功能 |
+| --- | --- | --- |
+| 无外部模型 | `LLM_MOCK_MODE=true` | Mock 生成确定性响应，未命中缓存时仍调用实际判题沙箱。首次下载镜像与软件包仍需网络或离线资源。 |
+| DeepSeek | `LLM_MOCK_MODE=false`、`LLM_DEFAULT_PROVIDER=deepseek`、`LLM_API_KEY` | 使用模板中的 `LLM_BASE_URL` 和 `LLM_MODEL` 请求模型 |
+| 通义千问 | `LLM_MOCK_MODE=false`、`LLM_DEFAULT_PROVIDER=qwen`、`QWEN_API_KEY` | 使用 `QWEN_BASE_URL` 和 `QWEN_MODEL` 请求模型 |
+
+启用 Nacos 动态配置后，以登录用户通过网关获取的 `GET /api/v1/ai/models` 为准，核对配置来源、可用模型与默认提供方。录屏和截图中不展示密钥、登录令牌或完整展开的 Compose 配置。
+
+## 3. 构建镜像并启动
+
+### 3.1 检查编排与生成镜像
+
+以下命令假设 `IMAGE_REGISTRY` 为空、`IMAGE_TAG=v1.0`。所有命令均从仓库根目录执行。
+
+```bash
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env config --services
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env build
+docker image ls --format '{{.Repository}}:{{.Tag}}  {{.ID}}  {{.Size}}'
+```
+
+第一条列出 11 项服务，第二条为五个自研服务分别执行对应的 Dockerfile。第三条查看本机生成的镜像标签、ID 和体积。若需将镜像发布给其他节点，可按 [08 的镜像交付步骤](08-cloud-deployment.md) 推送至仓库或离线传输。
+
+### 3.2 先启动基础设施，再启动应用
 
 ```bash
 docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
-```
-
-等待约 `30~40` 秒，执行以下命令确认 OpenGauss、Redis、RabbitMQ、Nacos 全部变为 `healthy`：
-
-```bash
 docker compose -f deploy/docker-compose.infra.yml --env-file .env ps
 ```
 
-### 第 3 步：构建并启动应用服务与监控
+检查四个基础组件是否均为 `healthy`。openGauss 首次启动会创建 PG 兼容业务库并导入初始化数据。若组件仍在启动，等待后再次检查。确认就绪后执行以下命令，使用已生成的自研镜像启动系统。
 
 ```bash
-docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --build
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --no-build
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env ps -a
 ```
 
-首次构建会拉取 Go/Python/Node 依赖并编译前端静态资源，约需 2~5 分钟（取决于网络速度）。
+默认单机的 11 个容器由 4 个基础组件、5 个自研应用和 2 个监控组件组成。容器显示运行中只能说明主进程尚在运行，业务是否就绪还要结合接口和功能检查。
 
-### 第 4 步（可选）：横向扩容判题节点
+## 4. 验证服务与监控
 
-`judge-worker` 不绑定宿主机端口（仅 `expose: ["8083"]`），可以随时按副本数扩容：
+### 4.1 分别检查四个后端
 
 ```bash
-docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --scale judge-worker=3
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8081/health
+curl -fsS http://127.0.0.1:8082/health
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env exec -T judge-worker python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8083/health',timeout=3).read().decode())"
 ```
 
----
+| 检查对象 | 检查项 | 解释 |
+| --- | --- | --- |
+| 8080 网关 | openGauss、Redis | 只反映网关自身依赖 |
+| 8081 题库提交 | openGauss、RabbitMQ、Redis | 数据库或消息通道异常需排查提交链路 |
+| 8082 AI 诊断 | Redis、Nacos 注册状态（启用时） | 需另发诊断请求验证模型可用性 |
+| 8083 判题 | RabbitMQ 消费者连接 | 仅在容器网络暴露，最后一条在一个副本内执行 |
 
-## 4. 部署成功后是什么样子
+正常时逐项检查 `service`、`status: ok` 与 `dependencies`。部分服务在依赖降级时仍返回 HTTP 200，此时正文中的 `status` 为 `degraded`。多副本可在 `exec` 后加 `--index 2` 等参数检查对应实例。双机环境的容器与健康检查记录见 [08 第 5 节](08-cloud-deployment.md)。
 
-### 4.1 后端健康检查
+### 4.2 验证业务与手动扩容
 
-执行以下命令，4 个核心服务均应返回 `"status": "ok"`（且依赖项均为 `"ok"`）：
+1. 打开 [本地题库](http://localhost:3000)，登录测试账号，提交一份可以判定结果的程序。浏览器中检查提交接口先返回 202 和提交编号，随后轮询得到终态。
+2. 打开一条错误提交，发起 AI 诊断，核对所选模式、工具记录与输出。真实模型根据需要调用沙箱。缓存命中会复用诊断结果。
+3. 在 [Nacos](http://localhost:8848/nacos) 检查四项服务的注册，在 [RabbitMQ](http://localhost:15672) 检查 `oj.judge.queue` 的消费者数量。运行以下命令将本地判题服务从 1 个副本手动调至 3 个。
 
 ```bash
-curl -s http://localhost:8080/health
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --no-recreate --scale judge-worker=3 judge-worker
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env ps judge-worker
 ```
 
-全部容器运行与健康检查正常的状态如下：
+同一队列只有这些副本消费时，全部连接成功后应显示 3 个消费者。新副本通过 RabbitMQ 竞争消费正式任务，无需更改题库服务。将上述副本数改为 1 可恢复默认规模。
 
-![容器运行状态与健康检查快照](images/docker-deploy/02_docker_containers_health.png)
+下图为[云端双机部署](08-cloud-deployment.md)中 ECS-2 扩容后的 RabbitMQ 控制台截图。图中 Consumers 为 3，可作为在单机环境核对该字段的参照。云端起始规模为 2 个副本。
 
-### 4.2 访问地址与测试账号
+![云端 ECS-2 扩容后判题队列有三个消费者](images/cloud-20261228/rabbitmq_scale3.png)
 
-| 服务 | 访问地址 | 用途 / 预期结果 |
-| :--- | :--- | :--- |
-| 前端页面 | `http://localhost:3000` | 看到 106 道算法题列表（由 `FRONTEND_PORT` 控制） |
-| 网关健康检查 | `http://localhost:8080/health` | 返回 `{"status":"ok","service":"gateway-auth",...}` |
-| Nacos 控制台 | `http://localhost:8848/nacos` | 服务列表中可见 4 个服务健康实例 |
-| RabbitMQ 管理台 | `http://localhost:15672` | `oj.judge.queue` 显示与 `judge-worker` 副本数一致的消费者 |
-| Prometheus | `http://localhost:9090` | Targets 中全部采集任务均为 `UP` |
-| Grafana | `http://localhost:3001` | 可查看 Prometheus 数据源与服务监控图表 |
+### 4.3 配置 Grafana
 
-预置测试账号（登录页支持一键填充）：
+1. 打开 [Prometheus Targets](http://localhost:9090/targets)。检查四类后端的抓取状态。本地配置通过 Docker DNS 发现判题容器地址，扩容后等待发现与采集周期完成。
+2. 登录 [Grafana](http://localhost:3001)。全新数据卷仅提供初始管理入口，项目没有预置看板。管理员初始密码来自 `GRAFANA_PASSWORD`。
+3. 在 **Connections → Data sources** 添加 Prometheus，服务地址填 `http://prometheus:9090`。Grafana 在容器内发起连接，使用 Compose 服务名。选择 **Save & test** 验证。
+4. 在 **Dashboards** 新建看板，添加以 Prometheus 为数据源的面板，用 `up` 查看抓取状态，用 `sum by (job) (rate(http_requests_total[5m]))` 查看请求速率，保存看板。若已有配套 JSON，也可选 **Import** 并映射至该数据源。
 
-| 角色 | 用户名 | 密码 | 权限范围 |
-| :--- | :--- | :--- | :--- |
-| 普通用户 | `student1` | `Student@2026` | 浏览题库、提交代码、查看个人提交、使用 AI 诊断 |
-| 管理员 | `admin` | `Admin@2026` | 具备普通用户全部权限，并可新增/编辑题目与隐藏测试点 |
+## 5. 单独更新 AI 服务
 
-扩容至 3 副本后，`oj.judge.queue` 消费者数自动变为 `3`：
-
-![扩容至 3 副本后的 RabbitMQ 消费者状态](images/cloud-20261228/rabbitmq_scale3.png)
-
-### 4.3 停止与清理
+以下为本地演练方法，适用于诊断接口兼容、仅修改 AI 服务内部逻辑的情况。先记录各服务的容器 ID 和镜像 ID。在本地工作副本完成诊断策略修改后，使用临时标签构建，保留原有 `v1.0` 镜像以便恢复。
 
 ```bash
-# 仅停止并移除容器（保留数据库与 Redis 数据卷）
+docker ps --format '{{.Names}} {{.ID}} {{.Image}}'
+docker inspect --format '{{.Image}}' oj-ai-agent
+IMAGE_TAG=diagnose-trial docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env build ai-agent
+IMAGE_TAG=diagnose-trial docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --no-deps --no-build --pull never ai-agent
+docker ps --format '{{.Names}} {{.ID}} {{.Image}}'
+docker inspect --format '{{.Image}}' oj-ai-agent
+curl -fsS http://127.0.0.1:8082/health
+```
+
+验收时，比较两次输出，确认 AI 服务使用了新镜像，其他服务的容器 ID 保持不变。再执行一次普通读题、提交和未命中缓存的诊断，确认主流程正常且诊断体现新策略。该演练验证独立更新能力。单副本替换期间诊断可能短暂不可用。临时标签只作用于上述两条命令，恢复默认镜像时执行以下命令并复查接口。
+
+```bash
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --no-deps --no-build --pull never ai-agent
+```
+
+## 6. 排错与停止
+
+| 现象 | 处理 |
+| --- | --- |
+| 构建阶段拉取超时 | 根据失败步骤区分基础镜像、Go 模块、APT 或 Python 包，检查网络和对应源的可达性 |
+| 网关重建后短暂 502 | 检查网关健康并等待 Nginx 刷新容器地址。必要时用两份编排文件执行 `restart frontend` |
+| openGauss 初始化失败 | 核对启动日志、内存配额和 PG 兼容库配置。旧卷不会重跑初始化脚本，迁移或重建前先备份数据 |
+| RabbitMQ 返回 406 | 对照发布端和消费端的交换机、队列及持久化参数，保证一致 |
+| 修改 `.env` 后 AI 模式未变 | 用下方命令重新创建 AI 容器，检查 Nacos 动态配置是否覆盖默认值 |
+
+```bash
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --no-deps --force-recreate ai-agent
+```
+
+演示结束后，以下命令移除单机容器和编排网络，保留命名数据卷。
+
+```bash
 docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env down
-
-# 如需彻底清空数据卷重新初始化（谨慎执行）
-docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env down -v
 ```
-
----
-
-## 5. 常见问题与解决办法
-
-**Q1：Docker 拉取基础镜像超时或报错 `TLS handshake timeout` 怎么办？**  
-在 Docker 配置（Linux 为 `/etc/docker/daemon.json`，Docker Desktop 为 Settings → Docker Engine）中加入可用镜像加速源（如 `https://docker.1ms.run`、`https://docker.m.daocloud.io`），保存并重启 Docker 后重试。
-
-**Q2：重建 `gateway-auth` 后前端访问接口报 `502 Bad Gateway` 怎么办？**  
-项目已在 `frontend/nginx.conf` 配置 `resolver 127.0.0.11 valid=5s ipv6=off;` 并通过变量 `proxy_pass $gateway_upstream` 动态解析容器 IP。若仍出现 502，等待约 5 秒或执行 `docker compose -f deploy/docker-compose.app.yml restart frontend`。
-
-**Q3：OpenGauss 启动失败、报空字符串写入错误或在 8 GiB 主机 OOM 怎么办？**  
-初始化脚本 `deploy/sql/bootstrap_opengauss.sh` 会创建 `DBCOMPATIBILITY = 'PG'` 业务库，并通过 `OTHER_PG_CONF` 将内存限制为 `shared_buffers=256MB`、`max_process_memory=3GB` 与 `mem_limit: 3g`。如果旧数据卷曾以错误配置初始化，先执行 `down -v` 清理旧卷后再启动基础设施。
-
-**Q4：RabbitMQ 报 `406 PRECONDITION_FAILED` 怎么办？**  
-发布端（`problem-submission`）与消费端（`judge-worker`）声明交换机和队列的参数必须完全一致，不要单独在一侧增加死信队列等额外参数。
-
-**Q5：没有外网或 API Key，如何完整体验 AI 诊断流程？**  
-在 `.env` 中设置 `LLM_MOCK_MODE=true`，然后重建 `ai-agent` 容器：  
-`docker compose -f deploy/docker-compose.app.yml --env-file .env up -d --force-recreate ai-agent`。  
-该模式下仍会真实调用 `judge-worker` 的 `dry-run` 接口完成沙箱验证。

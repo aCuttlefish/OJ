@@ -21,7 +21,7 @@
 | 字段名 | 类型与长度 | 约束与默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `BIGSERIAL` | `PRIMARY KEY` | 自增用户 ID |
-| `username` | `VARCHAR(64)` | `UNIQUE NOT NULL` | 登录用户名（3~64 字符） |
+| `username` | `VARCHAR(64)` | `UNIQUE NOT NULL` | 登录用户名（注册接口按 3–64 字节检查） |
 | `password_hash` | `VARCHAR(255)` | `NOT NULL` | `bcrypt($2a$10$)` 哈希；初始化行填 `__SEED_ON_BOOT__` 由网关启动替换 |
 | `role` | `VARCHAR(16)` | `NOT NULL DEFAULT 'user'` | 角色：`user` 或 `admin` |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | 注册时间 |
@@ -71,7 +71,7 @@
 
 1. **内部模块分层**：
    - `internal/config`：环境变量解析、`NACOS_NAMESPACE` 规范化、监听 `SERVICE_PORT`。
-   - `internal/repo`：OpenGauss `users` 表访问（`openGauss-connector-go-pq` / `lib/pq`）与预置账号 `SeedUsers` 初始化。
+   - `internal/repo`：OpenGauss `users` 表访问（`lib/pq`）与预置账号 `SeedUsers` 初始化。
    - `internal/middleware`（严格按以下链条顺序挂载）：
      1. `RequestID`：生成或透传 `X-Request-Id`；
      2. `Metrics`：记录 `http_requests_total` 与 `http_request_duration_seconds`（使用 `c.FullPath()` 路由模板）；
@@ -83,7 +83,9 @@
 
 ![gateway-auth 请求处理与熔断代理流程](images/diagrams/gateway_middleware.png)
 
-2. **熔断状态机（`gobreaker.TwoStepCircuitBreaker`）**：
+**熔断状态机**
+
+网关为 `problem-submission` 和 `ai-agent` 分别创建 `TwoStepCircuitBreaker`，各自统计失败。下图以 AI 代理为例。无健康实例、连接错误或收到 5xx 响应计为失败。连续失败 3 次后断路，15 秒后最多允许 1 个半开探测。收到低于 500 的响应头就反馈成功，4xx 也不触发服务故障计数。这样不会为了确认恢复而等待长流结束。代价是之后发生的流中断无法通过响应头判断，需另看客户端和服务指标。
 
 ![gateway-auth 熔断器状态转换](images/diagrams/circuit_breaker.png)
 
@@ -107,12 +109,12 @@
 
 #### 2.3.1 模块定位与职责
 
-`ai-agent` 是系统中的跨微服务编排者。它不保存业务数据、不直连数据库、不消费消息队列，只依赖 Redis（可降级）、Nacos（服务发现）、`problem-submission`（提交上下文）与 `judge-worker`（沙箱试运行）。主要职责如下：
+`ai-agent` 将一次正式提交转换为诊断或优化建议。该服务有独立的 FastAPI 进程和镜像，接口边界见[体系结构设计](02-architecture.md)。它通过 HTTP 读取提交上下文和请求沙箱试跑，使用 Redis 缓存诊断结果，不直连 openGauss，也不消费 RabbitMQ。推理可选外部模型或本地 Mock。
 
 1. 接收 `POST /api/v1/ai/diagnose`，完成身份与提交归属校验；
-2. 以 Function Calling 方式驱动大模型调用 `get_submission_context`、`run_dry_judge` 两个工具；
+2. 通过 Function Calling 提供 `get_submission_context`，并按需要执行 `run_dry_judge`。
 3. 用 SSE 把工具调用过程与诊断结论流式推送给前端；
-4. 提供 `LLM_MOCK_MODE=true` 的确定性离线模式、Redis 结果缓存与 `50302` 规则降级；
+4. 提供 `LLM_MOCK_MODE=true` 的确定性模拟模式、结果缓存与规则降级。模拟模式不访问云端大模型，联调时仍需提交服务与真实沙箱。
 5. 提供 `/health`、`/metrics` 与 Nacos 注册、心跳和注销能力。
 
 #### 2.3.2 内部分层
@@ -129,6 +131,8 @@
 
 #### 2.3.3 关键数据结构
 
+下例仅展示与诊断流程相关的字段，完整定义见 `app/config.py`、`app/schemas.py` 和 `app/agent.py`。
+
 ```python
 @dataclass(frozen=True)
 class Settings:                    # 全部来自环境变量
@@ -144,7 +148,8 @@ class DiagnoseRequest(BaseModel):
     user_question: Optional[str] = None  # 缺省/null 归一化为 ""
     stream: bool = True
     mode: Literal["fix", "hint"] = "fix"  # 完整修复 | 启发提示
-    history: list[ChatTurn] = []          # 最多接收 10 条、保留最后 6 条非空对话
+    provider: Optional[str] = None        # 未指定时采用默认提供方
+    history: list[ChatTurn] = Field(default_factory=list, max_length=10)  # 保留最近 6 条非空消息
 
 @dataclass
 class AgentResult:
@@ -159,18 +164,18 @@ class AgentResult:
 
 #### 2.3.4 核心接口与编排流程
 
-`POST /api/v1/ai/diagnose` 严格按以下执行顺序处理请求：
+`POST /api/v1/ai/diagnose` 按下表处理请求。
 
-| 序号 | 步骤 | 失败时 |
+| 序号 | 步骤 | 结果或异常处理 |
 | :--- | :--- | :--- |
-| 1 | FastAPI 请求体校验（`DiagnoseRequest`） | 全局异常处理器返回 HTTP 400 + `40001`，不使用默认 422 |
-| 2 | 校验请求头 `X-User-Id` 为正整数 | HTTP 401 + `40101` |
-| 3 | **在查缓存与创建流之前**调用内部详情接口拉取上下文 | 不存在：404 + `40401`；下游异常：500 + `50001` |
-| 4 | 校验 `detail.user_id == user_id || X-User-Role == "admin"` | HTTP 403 + `40301` |
-| 5 | 仅终态（`AC/WA/TLE/MLE/RE/CE/SE`）且非追问（`history` 为空）读取 `oj:ai:cache:{sha256}` | 命中后跳过 LLM 与沙箱；未命中并发合并（Singleflight）防重复计费 |
-| 6 | `stream=true` 立即返回 `StreamingResponse`；否则消费完整事件流后返回 JSON | LLM 失败按 2.3.7 降级 |
+| 1 | FastAPI 校验 `DiagnoseRequest` | 参数错误统一返回 HTTP 400 和 `40001` |
+| 2 | 校验 `X-User-Id` 为正整数，解析请求指定或默认的模型提供方 | 无效身份返回 401，未知提供方返回 400 |
+| 3 | 调用内部详情接口取得上下文 | 提交不存在返回 404 和 `40401`，详情服务异常返回 500 和 `50001` |
+| 4 | 确认提交属于当前用户，或当前用户是管理员 | 权限不足返回 HTTP 403 和 `40301` |
+| 5 | 缓存启用、提交已到终态且历史为空时查缓存，并在未命中时尝试同进程请求合并 | 命中后跳过模型与沙箱，跟随请求可能等待首个请求结束 |
+| 6 | 需要新诊断时，流式请求创建 SSE 响应并运行 Agent，非流式请求汇总事件后返回 JSON | 模型异常按第 2.3.7 节降级 |
 
-第 3、4 步必须发生在开流之前：SSE 一旦发送响应头，HTTP 状态码已经确定，无法再用标准 403/404 信封拒绝越权请求。
+开流后 HTTP 状态码已经确定，因此提交详情读取、归属校验必须在开流前完成。即使命中缓存，也要先确认请求人有权查看该次提交。
 
 ![AI Debug Agent 工具调用与诊断编排流程](images/diagrams/ai_agent_flow.png)
 
@@ -182,8 +187,8 @@ class AgentResult:
 | `run_dry_judge` | `language`、`code`、`stdin`、`expected_output?`、`time_limit_ms?`、`memory_limit_mb?` | `POST /internal/v1/judge/dry-run` | 真实 `status`、`stdout`、`stderr`、`time_ms`、`memory_kb` |
 
 - `get_submission_context` 强制检查 `int(args["submission_id"]) == req.submission_id`；不匹配时拒绝调用，防止 Prompt 注入诱导读取其他提交。校验通过后直接返回前置阶段已取得的上下文，并将学生源码包裹在 `<untrusted_student_code>` 标签内隔离，不重复访问下游。
-- `run_dry_judge` 在 `expected_output` 为空或缺省时不发送该字段；时间和内存限制缺省时沿用题目配置并钳制到合法范围；单次诊断受 `AI_MAX_DRY_RUN_CALLS` 限制（默认 `2`，`hint` 模式为 `1`）。
-- 工具执行失败会以 `{"error": ...}` 回填给模型，并通过 `tool_result` 说明原因，不会让整个 SSE 流直接崩溃。
+- `run_dry_judge` 在 `expected_output` 为空或缺省时不发送该字段；此时试跑通过只能说明程序在该输入上成功运行。工具对缺省时间和内存沿用题目配置，并分别限制在 100–10000 ms 和 16–1024 MiB；真实模型可选择不试跑。单次诊断受 `AI_MAX_DRY_RUN_CALLS` 限制（默认 `2`，`hint` 模式为 `1`）。
+- 工具执行失败会以 `{"error": "code 不能为空"}` 回填给模型，并通过 `tool_result` 说明原因，不会让整个 SSE 流直接崩溃。
 
 #### 2.3.6 SSE 事件设计
 
@@ -191,10 +196,10 @@ class AgentResult:
 
 | 事件 | `data` 结构 | 说明 |
 | :--- | :--- | :--- |
-| `tool_call` | `{"tool": "...", "args": {...}}` | 工具调用参数；超长代码仅展示截断内容 |
-| `tool_result` | `{"tool": "...", "summary": "..."}` | 工具执行摘要，包含判题状态与耗时 |
+| `tool_call` | `{"tool":"get_submission_context","args":{"submission_id":1002}}` | 工具调用参数；超长代码仅展示截断内容 |
+| `tool_result` | `{"tool":"get_submission_context","summary":"获取到第1题提交，状态为 WA，耗时 34ms"}` | 工具执行摘要，包含判题状态与耗时 |
 | `token` | `{"content": "..."}` | 模型或 Mock 诊断文本分片 |
-| `done` | `{"cached": false, "mock": false, "mode": "fix", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}` | 正常结束；流式末包通过 `stream_options={"include_usage": true}` 采集用量 |
+| `done` | `{"cached": false, "mock": false, "mode": "fix", "provider": "deepseek", "model": "deepseek-chat", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}` | 正常结束；流式末包通过 `stream_options={"include_usage": true}` 采集用量 |
 | `error` | `{"code": 50302, "message": "...", "degraded": true}` | LLM 降级结束事件 |
 
 #### 2.3.7 降级设计（50302）
@@ -206,26 +211,27 @@ class AgentResult:
 | 降级不缓存 | 任意降级结果 | 不写 Redis，避免残缺结论被缓存 3600 秒 |
 | 提交服务不可用 | 前置上下文读取失败 | 在开流前返回 HTTP 500 + `50001` |
 
-当 `LLM_MOCK_MODE=false` 但未配置 `LLM_API_KEY` 时，使用 `UnavailableBackend` 直接进入同一降级路径，不发送外网请求。
+当有效配置为真实模式而所选提供方缺少模型密钥时，`UnavailableBackend` 直接进入降级路径。模型客户端默认超时 25 秒，诊断可能执行多轮模型请求。提交详情与试跑客户端分别配置 5 秒和 20 秒超时。各项超时不能相加当作固定的诊断时长保证。
 
 #### 2.3.8 缓存设计
 
 - Key：`oj:ai:cache:{sha256(f"{runtime_mode}:{diagnose_mode}:{model}:{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}:{fail_sig}:{err_sig}")}`；
-- Value：`{"analysis", "suggested_code", "tool_trace", "mock", "mode", "usage"}`，供流式与非流式响应共用；
-- TTL：`3600s`，只对终态且非多轮追问的提交读写，并发未命中经 Singleflight 合并（超时仍忙则降级，不重复调用 LLM），任何降级结果均不写入；
-- 命中时：流式只输出 `token` + `done{cached:true}`，非流式返回 `cached:true`，不再调用 LLM 或沙箱；
-- Redis 故障时 fail-open，按未命中继续诊断。
+- 流式与非流式响应共用同一份缓存，保存 `analysis`、`suggested_code`、`tool_trace`、`mock`、`mode` 和 `usage`。
+- 缓存有效期为 3600 秒，仅在启用缓存、提交已到终态且没有历史消息时读写。只写入正常完成且分析非空的结果。Redis 读写失败时继续诊断。
+- 首次请求可填充缓存。例如同一学生重新打开同一份错误提交，再次用相同模式、模型和问题发起诊断时，可以复用结果。修改代码、失败信息、提问或模式会影响缓存键。带历史消息的追问绕过缓存。
+- 同一进程内，同键并发未命中时由一个请求负责推理，其他请求等待该结果。跟随请求超时或首个请求失败时会再查缓存、尝试接管。两轮后仍未取得结果且未接管时，诊断服务按 `50302` 降级。等待发生在开流前，可能先触及网关的响应头超时。不同进程之间没有共享这把锁。
+- Redis 命中或复用并发结果时，流式返回 `token` 和 `done{cached:true}`，非流式返回 `cached:true`。本次没有新的模型开销，`usage` 仍可能包含原诊断用量。由跟随请求取得共享结果时，`cached:true` 也不能单独证明发生了 Redis 命中。
 
 #### 2.3.9 服务治理与可观测性
 
-- **服务发现模式**：`DISCOVERY_MODE=nacos|static`。Nacos 模式通过 HTTP v1 注册，空 namespace 不发送 `namespaceId`；每 5 秒心跳，`code==20404` 或非 200 时立即重新注册；发现下游时过滤 `healthy && enabled`，并对多个 `judge-worker` 实例轮询。
+- **服务发现模式**：`DISCOVERY_MODE=nacos|static`。Nacos 模式通过 HTTP v1 注册，空 namespace 不发送 `namespaceId`；每 5 秒心跳，`code==20404` 或非 200 时立即重新注册；发现下游时过滤 `healthy && enabled`，对多个可用服务地址轮询。云端多个判题副本共用一个注册入口，试运行请求由 `judge-lb` 转发。
 - **内部鉴权与链路追踪**：下游请求统一携带 `X-Internal-Token`，透传 `X-Request-Id`，响应也回写该 ID。
 - **健康检查**：`/health` 返回扁平 JSON；Redis 不可达时仍返回 HTTP 200 + `degraded`。
 - **指标**：除基础 HTTP 指标外，暴露 `ai_diagnose_requests_total`、`ai_cache_hits_total`、`ai_llm_request_duration_seconds`、`ai_llm_degraded_total`、`ai_tool_calls_total` 与 `ai_llm_tokens_total{type="prompt"|"completion"}`。
 
 #### 2.3.10 测试设计
 
-当前 61 个 `pytest` 用例覆盖：
+以下为 `services/ai-agent/tests/` 中的测试设计。通过情况应以对应版本的 `pytest` 运行报告为准。
 
 | 测试文件 | 覆盖点 |
 | :--- | :--- |
@@ -247,7 +253,10 @@ class AgentResult:
 | `PROBLEM_SERVICE_URL` / `JUDGE_SERVICE_URL` | 见 `.env.example` | static 模式下游地址 |
 | `INTERNAL_API_TOKEN` | — | 内部接口令牌 |
 | `REDIS_HOST/PORT/PASSWORD/DB` | — | 诊断缓存连接参数 |
-| `LLM_BASE_URL/API_KEY/MODEL/TIMEOUT_SECONDS/MOCK_MODE` | 见 `.env.example` | OpenAI 兼容模型配置 |
+| `LLM_DEFAULT_PROVIDER` | `deepseek` | 默认模型提供方，可通过请求或 Nacos 设置切换 |
+| `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` | 见 `.env.example` | DeepSeek 兼容端点的地址、密钥和模型 |
+| `QWEN_BASE_URL`、`QWEN_API_KEY`、`QWEN_MODEL` | 见 `.env.example` | 通义千问兼容端点的地址、密钥和模型 |
+| `LLM_TIMEOUT_SECONDS`、`LLM_MOCK_MODE` | `25`、`false` | 模型客户端超时秒数、是否使用模拟模式 |
 | `AI_MAX_TOOL_ROUNDS`（可选） | `4` | 工具调用最大轮次（Compose 已透传） |
 | `AI_MAX_DRY_RUN_CALLS`（可选） | `2` | 单次诊断沙箱试运行上限（`hint` 模式为 `1`，Compose 已透传） |
 | `LLM_MAX_TOKENS`（可选） | `2048` | 单轮生成最大 Token 数（Compose 已透传） |
@@ -260,15 +269,17 @@ class AgentResult:
 
 ### 2.4 `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer）
 
-1. **内部模块分层**：
-   - `app/worker/consumer.py`：RabbitMQ Consumer（`prefetch_count=1` + Manual Ack），收到任务后通过共享 `Semaphore(JUDGE_CONCURRENCY)` 调度判题，防止并发 `g++` 编译撑爆 512MB 容器。
-   - `app/sandbox/runner.py`：
-     - 独立 `/tmp/oj_judge_<uuid>` 工作目录，`finally` 清理；
-     - 编译阶段（C++）与执行阶段（Python/C++）均使用极简干净环境变量 `{"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": workdir, "TMPDIR": workdir}`，**绝不继承宿主/容器环境变量**；
-     - 编译阶段（C++）施加 `prlimit --cpu --as=448MB --fsize=16MB`，执行阶段（Python/C++）使用 Linux 原生 `prlimit --cpu=... --as=... --fsize=1048576`（Python 虚拟内存下限 `192/+64MB`，C++ 下限 `64/+32MB`，上限 `448MB`；严禁多线程下使用 `preexec_fn`）；`stdout` 读取最多 `1MB` 用于完整答案比对，展示字段仍截断至 `64KB`，并通过 `os.wait4` 读取单次精确 `memory_kb`，结合 `ru_maxrss` 与 `MemoryError`/`std::bad_alloc` 判定 `MLE`。
-   - `app/sandbox/comparator.py`：逐行 `rstrip()` 去尾部空白对比，首个失败即停并截断构造 1-based `failed_case`。
+**正式判题与试跑的区别。** `app/worker/consumer.py` 以 `prefetch_count=1` 和手动确认方式消费正式任务。`processor.py` 先回写 `JUDGING`，请求测试用例并调度沙箱，最后回写结果。`app/main.py` 的 HTTP 试跑入口直接运行一次指定输入。两条路径共享单个副本内的信号量 `Semaphore(JUDGE_CONCURRENCY)`，默认并发度为 1。试跑也可能占用正式任务的执行时间。
 
-2. **判题沙箱隔离与执行策略**：
+**沙箱设计。** [执行器](../services/judge-worker/app/sandbox/runner.py)为每次评测分配独立的 `/tmp/oj_judge_` 前缀临时目录，在 `finally` 中清理。编译和执行子进程只显式设置 `PATH`、`HOME` 和 `TMPDIR`，其中后两项指向工作目录。运行时可能补充 `LC_CTYPE`。这项措施限制环境变量继承，容器内的进程和网络隔离仍有边界。
+
+| 控制层次 | 具体实现 | 结果与边界 |
+| :--- | :--- | :--- |
+| 编译 | Python 使用 `py_compile`，C++ 使用 `g++`。两者都由 `prlimit` 限制 CPU、448 MiB 虚拟地址空间和 16 MiB 单文件大小。 | 编译失败或超时返回 `CE`。 |
+| 运行 | 对单个用例同时限制 CPU、墙钟时间和地址空间。超时终止进程组。 | 设题目内存为 M MiB，Python 取 `max(M+64,192)`，C++ 取 `max(M+32,64)`。只有 M 不超过 448 时才对结果再取 448 的上限。 |
+| 容器 | 默认内存限额 512 MiB，进程数限额 128。 | 所有进程共享容器总额度。题目接口允许较高的内存值，不代表当前容器有相应容量。 |
+| 判定 | `os.wait4` 获取进程资源统计，结合内存峰值和分配失败信息判定 `MLE`。 | 峰值是实际观测值。分配请求被拒绝时，峰值可能低于题目限额。 |
+| 输出 | 运行期单文件上限为 1 MiB。正式答案比对最多读取 1 MiB，展示用 stdout 最多保留 64 KiB，错误摘要最多 1 KiB。 | `comparator.py` 逐行去尾部空白比较。首个失败用例序号从 1 开始，提交接口对输入、预期、实际值各截断到 500 字符。 |
 
 ![判题沙箱资源限制与隔离流程](images/diagrams/sandbox_defense.png)
 
@@ -281,10 +292,13 @@ class AgentResult:
 | :--- | :--- | :--- | :--- |
 | `/` | `ProblemListView.vue` | 题目列表展示、顶部登录/注册模态框（含 `student1` / `admin` 快捷填充） | 浏览免鉴权 |
 | `/problems/:id` | `ProblemDetailView.vue` | 左侧题面与样例；右侧代码编辑器、`Idempotency-Key` 提交、提交结果轮询卡片 | 提交与轮询需 JWT |
-| 侧边栏组件 | `AiDiagnoseDrawer.vue` | 非 `AC` 后触发诊断；支持「完整修复 / 启发提示」切换、多轮追问、`tool_call`/`tool_result` 步骤与 Token/耗时统计 | 需 JWT |
+| `/lists` | `ProblemListsView.vue` | 查看题单及分类，登录后可按通过状态跟踪练习进度 | 题单可浏览，个人进度需登录 |
+| `/submissions` | `SubmissionsView.vue` | 查看个人提交历史，打开源码与结果详情 | 查询记录需 JWT |
+| 侧边栏组件 | `AiDiagnoseDrawer.vue` | `AC` 时提供代码优化，其余终态提供诊断。支持「完整修复 / 启发提示」切换、多轮追问、`tool_call`/`tool_result` 步骤与 Token/耗时统计 | 需 JWT |
 
 ### 3.2 状态轮询与 SSE 增量解析交互逻辑
 1. **判题结果轮询生命周期**：
+   - 提交中通过 `submitting` 禁止重复点击。`submitCode` 每次新调用都会生成新的 `Idempotency-Key`，后端防重只覆盖复用同一键的请求。
    - 提交返回 `202` 拿到 `submission_id` 后，启动 `setInterval(..., 1000)` 轮询 `GET /api/v1/submissions/:id`；
    - 一旦收到终态（`status` 属于 `AC`/`WA`/`TLE`/`MLE`/`RE`/`CE`/`SE`）或组件触发 `onUnmounted` 卸载时，立即执行 `clearInterval` 销毁定时器，避免页面切换后产生无效请求泄漏。
 2. **SSE `fetch` 流式解析容错**：

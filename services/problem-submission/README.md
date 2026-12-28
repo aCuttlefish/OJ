@@ -4,9 +4,9 @@
 
 ## 核心功能
 
-- **题库管理与检索**：预置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词搜索（自动转义 `LIKE` 通配符）；对外详情仅返回公开样例，隐藏测试用例仅经 `/internal/v1/*` 暴露给判题服务。
+- **题库管理与检索**：预置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词搜索（自动转义 `LIKE` 通配符）；公开详情仅返回样例。管理员可通过编辑接口查看完整测试用例，判题服务通过内部接口读取测试点。
 - **Redis 缓存防护**：题目列表采用版本号逻辑失效（`INCR oj:problems:list:ver`），题目详情支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；可通过 `CACHE_ENABLED=false` 旁路读缓存用于对比测试。
-- **幂等提交与异步解耦**：通过 `Idempotency-Key` 在 Redis 加 30 秒防重锁（重复返回 `40901`）；提交记录先以 `PENDING` 落库 OpenGauss，经 RabbitMQ Publisher Confirms 确认入队后返回 HTTP `202`。
+- **幂等提交与异步解耦**：通过 `Idempotency-Key` 在 Redis 加 30 秒防重锁（同一用户复用该键时返回 `40901`）；提交记录先以 `PENDING` 落库 OpenGauss，经 RabbitMQ Publisher Confirms 确认入队后返回 HTTP `202`。
 - **状态管理与超时补偿**：接收 `judge-worker` 的 `JUDGING` 部分更新与终态回写（落库后失效旧缓存）；后台协程每分钟扫描超过 5 分钟仍滞留于 `PENDING`/`JUDGING` 的记录并补偿置为 `SE`。
 - **可观测性**：暴露 `/health`（区分 OpenGauss/RabbitMQ 核心依赖与 Redis 可降级依赖）和 `/metrics`（Prometheus 文本格式指标）。
 
@@ -53,6 +53,7 @@ services/problem-submission/
 | :--- | :--- | :--- |
 | `gateway-auth` | `GET /api/v1/problems`、`GET /api/v1/problems/:id`、`POST /api/v1/problems`、`PUT /api/v1/problems/:id` | 读接口公开，新增/编辑需管理员身份 |
 | `gateway-auth` | `POST /api/v1/submissions`、`GET /api/v1/submissions`、`GET /api/v1/submissions/:id` | 提交成功返回 `202`；同用户 30s 重复幂等键返回 `40901`；单条查询限本人或管理员 |
+| `gateway-auth` | `GET /api/v1/problems/:id/admin` | 仅管理员可读，含完整 `test_cases` |
 | `judge-worker` | `GET /internal/v1/problems/:id/testcases`、`PUT /internal/v1/submissions/:id/status` | 需 `X-Internal-Token`；先写 `JUDGING`，再回写终态 |
 | `ai-agent` | `GET /internal/v1/submissions/:id/detail` | 需 `X-Internal-Token`；扁平返回题面、限制、源码与判题结果 |
 
@@ -69,7 +70,8 @@ services/problem-submission/
 docker compose --env-file .env -f deploy/docker-compose.infra.yml up -d --wait
 docker compose --env-file .env -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml up -d --build problem-submission
 
-# 运行单元测试与静态检查（46 个 Go 测试函数，无需外部依赖）
+# 运行单元测试与静态检查（无需启动外部中间件）
+cd services/problem-submission
 go test -v ./...
 go vet ./...
 

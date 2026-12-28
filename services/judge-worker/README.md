@@ -6,7 +6,7 @@
 
 ## 核心功能
 
-- **多语言受限沙箱**：支持 `python`（`py_compile` 语法检查）和 `cpp`（`g++ -O2 -std=c++17`），精准判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`。
+- **多语言受限沙箱**：支持 `python`（`py_compile` 语法检查）和 `cpp`（`g++ -O2 -std=c++17`），支持判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`。
 - **安全隔离机制**：
   - 每次判题创建独立临时目录 `/tmp/oj_judge_*` 并在 `finally` 中清理；
   - 编译与运行阶段均使用最小环境变量白名单（`PATH`、`HOME`、`TMPDIR`），不向子进程泄露容器环境变量；
@@ -66,17 +66,18 @@ services/judge-worker/
 
 ## 测试与构建
 
-沙箱依赖 Linux `prlimit` 与 `g++`，建议在 Linux 环境或 Docker 容器内运行 `pytest`（共 94 个测试用例）：
+沙箱依赖 Linux `prlimit` 与 `g++`，建议在 Linux 环境或 Docker 容器内运行 `pytest`：
 
 ```bash
 # 构建镜像
 docker build -t oj-judge-worker:test .
 
-# 容器内执行完整测试
-docker run --rm --entrypoint pytest oj-judge-worker:test -v
+# 运行镜像只复制 app 目录。完整测试需在源码目录安装开发依赖。
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
-若宿主机已安装 `pytest`、`g++` 与 `prlimit`（Linux），也可直接执行 `pip install -r requirements-dev.txt && pytest -v`。
+测试应在隔离的开发环境中进行。用于部署的镜像不包含测试目录和 pytest。
 
 ## 相关文档
 

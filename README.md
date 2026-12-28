@@ -7,9 +7,9 @@
 - **异构微服务与服务治理**：网关与核心业务使用 Go（Gin），判题沙箱与 AI 编排使用 Python（FastAPI），通过 Nacos 实现服务注册发现（支持 `static` 直连回退）。
 - **网关限流与熔断**：`gateway-auth` 集成 JWT HS256 无状态鉴权、外部 `/internal/*` 拦截、请求头清洗、Redis Lua ZSET 滑动窗口限流（含本地内存降级）、`gobreaker.TwoStepCircuitBreaker` 熔断器（按响应头判定恢复）及 `MaxIdleConnsPerHost: 100` 连接池，并为 SSE 诊断流配置无缓冲实时代理。
 - **高并发题库与异步提交**：内置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词检索；Redis 缓存支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；提交支持 `Idempotency-Key` 幂等锁、RabbitMQ 异步解耦及 5 分钟超时任务补偿扫描。
-- **弹性受限判题沙箱**：`judge-worker` 支持 Python 3 与 C++17，精确判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`；采用编译期与运行期分别配置的 `prlimit` 资源限制、最小环境变量白名单、`os.wait4` 内存采样与 `os.killpg` 超时强制终止（SIGKILL）；基于 RabbitMQ `prefetch=1` + Manual Ack 实现无状态横向扩容（`--scale judge-worker=N`）。
-- **AI Debug Agent 自动诊断**：独立 `ai-agent` 微服务支持 `fix`（完整修复）与 `hint`（启发提示）模式及多轮追问（`history`）；通过 Function Calling 调用题库上下文接口（带 `submission_id` 一致性校验与 `<untrusted_student_code>` 隔离）和真实沙箱 `dry-run` 接口（受 `AI_MAX_DRY_RUN_CALLS` 限制）；支持 SSE 流式输出、Redis 缓存与 Singleflight、`LLM_MOCK_MODE` 离线模式以及 `50302` 规则降级。
-- **可观测性**：所有微服务统一暴露 `/health` 与 `/metrics`（路由模板化标签防基数爆炸），配合 Prometheus 与 Grafana 监控请求延迟、判题结果分布与 AI Token 用量（`ai_llm_tokens_total`）。
+- **弹性受限判题沙箱**：`judge-worker` 支持 Python 3 与 C++17，支持判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`；采用编译期与运行期分别配置的 `prlimit` 资源限制、最小环境变量白名单、`os.wait4` 内存采样与 `os.killpg` 超时强制终止（SIGKILL）；基于 RabbitMQ `prefetch=1` + Manual Ack 实现无状态横向扩容（`--scale judge-worker=N`）。
+- **AI Debug Agent 自动诊断**：独立 `ai-agent` 微服务支持 `fix`（完整修复）与 `hint`（启发提示）模式及多轮追问（`history`）；服务先读取提交详情并检查归属，模型工具复用这份上下文，按需调用判题沙箱验证样例。支持 SSE 流式输出、Redis 缓存、进程内同键请求合并和多模型配置。诊断服务不可达时网关返回 `50301`，外部模型请求失败时服务提供规则分析和 `50302`。
+- **可观测性**：所有微服务统一暴露 `/health` 与 `/metrics`（路由模板化标签防基数爆炸），Prometheus 采集服务指标。配置 Grafana 数据源和看板后，可以观察请求延迟、判题结果分布与 AI Token 用量（`ai_llm_tokens_total`）。
 
 ## 服务与组件一览
 
@@ -20,7 +20,7 @@
 | `ai-agent` | Python 3.11 / FastAPI | `8082` | Function Calling Debug Agent、SSE 流式输出、缓存与降级 | [README](services/ai-agent/README.md) |
 | `judge-worker` | Python 3.11 / FastAPI | `8083`（仅内网） | 无状态弹性判题沙箱与 `dry-run` 试运行接口 | [README](services/judge-worker/README.md) |
 | `frontend` | Vue 3 / Vite / Nginx | `80` | 题库浏览、提交与轮询、AI Debug 诊断侧边栏、管理端建题/导入 | [README](frontend/README.md) |
-| 基础设施 | OpenGauss 5.0 / Redis 7 / RabbitMQ 3.13 / Nacos 2.3.2 / Prometheus / Grafana | `5432` / `6379` / `5672,15672` / `8848,9848` / `9090` / `3001` | 存储、缓存与限流、异步队列、注册中心与监控告警 | [部署指南](docs/05-deployment-guide.md) |
+| 基础设施 | OpenGauss 5.0 / Redis 7 / RabbitMQ 3.13 / Nacos 2.3.2 / Prometheus / Grafana | `5432` / `6379` / `5672,15672` / `8848,9848` / `9090` / `3000`（主机默认映射 3001） | 存储、缓存与限流、异步队列、注册中心与监控告警 | [部署指南](docs/05-deployment-guide.md) |
 
 ## 目录结构
 
@@ -59,7 +59,7 @@ cp .env.example .env
 ```bash
 # 第一步：启动 OpenGauss、Redis、RabbitMQ、Nacos（等待约 30~40s 至全部 healthy）
 docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
-docker compose -f deploy/docker-compose.infra.yml ps
+docker compose -f deploy/docker-compose.infra.yml --env-file .env ps
 
 # 第二步：构建并启动 4 个微服务、前端与监控组件
 docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --build
@@ -83,22 +83,21 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 
 ## 自动化测试
 
-全仓库共包含 **208** 个后端单元测试用例（Go 服务 56 个、Python 服务 152 个）：
+从仓库根目录执行。Go 需安装对应工具链，Python 建议使用独立虚拟环境并安装各自的开发依赖，沙箱用例还需要 Linux、`prlimit` 和 `g++`。各条命令在子目录中运行，结束后自动回到仓库根目录。
 
 ```bash
-# Go 微服务
-cd services/gateway-auth && go test -v ./...
-cd services/problem-submission && go test -v ./...
-
-# Python 微服务（judge-worker 沙箱测试建议在 Linux 或容器内运行）
-cd services/ai-agent && pytest -v
-cd services/judge-worker && pytest -v
-
-# 前端生产构建
-cd frontend && npm install && npm run build
+(cd services/gateway-auth && go test -count=1 -v ./...)
+(cd services/problem-submission && go test -count=1 -v ./...)
+(cd services/ai-agent && python -m pip install -r requirements-dev.txt && python -m pytest -q)
+(cd services/judge-worker && python -m pip install -r requirements-dev.txt && python -m pytest -q)
+(cd frontend && npm ci && npm run build)
 ```
 
+记录测试结果时附上 `git rev-parse --short HEAD`、环境与命令。Python 的参数化用例会展开，Go 子测试会单独输出，报告应分服务列出实际通过、跳过和失败情况。前端构建单独记录。
+
 ## 文档导航
+
+从[课程汇报 PPT](docs/微服务OJ与AI_Debug_Agent-课程汇报.pptx)了解整体方案。验证设计时可对照需求、架构和评估报告中的 S1–S9。单机部署按 05 操作，华为云双节点部署按 08 操作。
 
 - [01 需求分析](docs/01-requirements.md)
 - [02 软件体系结构设计](docs/02-architecture.md)
