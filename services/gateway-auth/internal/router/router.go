@@ -75,6 +75,7 @@ func New(deps Dependencies) *gin.Engine {
 
 		ai := v1.Group("/ai")
 		{
+			ai.GET("/models", aiProxy.Handle)
 			ai.POST("/diagnose",
 				middleware.RateLimit(deps.Limiter, "ai", deps.Config.RateLimitAIPerM),
 				aiProxy.Handle,

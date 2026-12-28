@@ -329,7 +329,7 @@ flowchart TD
 #### 2.3.12 扩展点
 
 - 新增工具：在 `tools.py` 的 `TOOL_SCHEMAS` 增加定义，并在 `ToolExecutor.execute` 添加执行分支；业务编排和 SSE 协议无需改变。
-- 更换模型供应商：只需修改 `LLM_BASE_URL` 与 `LLM_MODEL`（供应商需兼容 OpenAI Tool Calling）。
+- 更换模型供应商：支持通过 Nacos 配置中心 `ai-agent-llm.json` 在运行期动态新增或切换 OpenAI 兼容模型（`api_key_env` 引用环境变量名，5 秒轮询热更新，无需重启容器），同时前端可通过 `GET /api/v1/ai/models` 拉取模型列表并在请求体传 `provider` 按次切换。
 - 流式返回结构化修复代码：当前 `suggested_code` 只出现在非流式响应；若要加入 `done` 事件，需同步升级接口契约与前端解析逻辑。
 
 ### 2.4 `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer）

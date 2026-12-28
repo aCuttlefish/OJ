@@ -152,12 +152,16 @@ export async function fetchSubmissions(problemId, page = 1, pageSize = 20) {
   return request(`/submissions?${params.toString()}`)
 }
 
+export async function fetchAiModels() {
+  return request('/ai/models')
+}
+
 /**
  * Streams POST /api/v1/ai/diagnose via fetch + ReadableStream.
  * Handles non-SSE JSON responses (50301 circuit open, 401/403/404/429) cleanly.
  */
 export async function diagnoseStream(
-  { submissionId, userQuestion, mode = 'fix', history = [] },
+  { submissionId, userQuestion, mode = 'fix', provider = '', history = [] },
   { onEvent, onHttpError, signal }
 ) {
   const headers = { 'Content-Type': 'application/json' }
@@ -166,16 +170,21 @@ export async function diagnoseStream(
     headers.Authorization = `Bearer ${token}`
   }
 
+  const bodyPayload = {
+    submission_id: Number(submissionId),
+    user_question: userQuestion || '',
+    mode,
+    history,
+    stream: true,
+  }
+  if (provider) {
+    bodyPayload.provider = provider
+  }
+
   const resp = await fetch('/api/v1/ai/diagnose', {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      submission_id: Number(submissionId),
-      user_question: userQuestion || '',
-      mode,
-      history,
-      stream: true,
-    }),
+    body: JSON.stringify(bodyPayload),
     signal,
   })
 

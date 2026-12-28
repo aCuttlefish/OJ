@@ -134,9 +134,15 @@ services:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-replace-with-strong-internal-token-2026}
       PROBLEM_SERVICE_URL: ${PROBLEM_SERVICE_URL:-http://problem-submission:8081}
       JUDGE_SERVICE_URL: ${JUDGE_SERVICE_URL:-http://judge-worker:8083}
+      LLM_DEFAULT_PROVIDER: ${LLM_DEFAULT_PROVIDER:-deepseek}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      QWEN_BASE_URL: ${QWEN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen-plus}
+      NACOS_CONFIG_DATA_ID: ${NACOS_CONFIG_DATA_ID:-ai-agent-llm.json}
+      NACOS_CONFIG_POLL_SECONDS: ${NACOS_CONFIG_POLL_SECONDS:-5}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
       LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-2048}
       LLM_MOCK_MODE: ${LLM_MOCK_MODE:-false}

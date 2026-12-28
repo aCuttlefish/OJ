@@ -138,14 +138,22 @@ class Settings:
     redis_db: int = 0
 
     # --- LLM ---
+    llm_default_provider: str = "deepseek"
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_api_key: str = ""
+    qwen_model: str = "qwen-plus"
     llm_timeout_seconds: float = 25.0
     llm_max_tokens: int = DEFAULT_LLM_MAX_TOKENS
     llm_mock_mode: bool = True
     max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS
     max_dry_run_calls: int = DEFAULT_MAX_DRY_RUN_CALLS
+
+    # --- Nacos 动态配置 ---
+    nacos_config_data_id: str = "ai-agent-llm.json"
+    nacos_config_poll_seconds: float = 5.0
 
     # --- 缓存 ---
     ai_cache_enabled: bool = True
@@ -170,14 +178,20 @@ class Settings:
             redis_port=_int("REDIS_PORT", 6379),
             redis_password=_str("REDIS_PASSWORD", ""),
             redis_db=_int("REDIS_DB", 0),
+            llm_default_provider=_str("LLM_DEFAULT_PROVIDER", "deepseek").lower() or "deepseek",
             llm_base_url=_str("LLM_BASE_URL", "https://api.deepseek.com/v1"),
             llm_api_key=_str("LLM_API_KEY", ""),
             llm_model=_str("LLM_MODEL", "deepseek-chat"),
+            qwen_base_url=_str("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            qwen_api_key=_str("QWEN_API_KEY", "") or _str("Qwen_API_KEY", ""),
+            qwen_model=_str("QWEN_MODEL", "qwen-plus"),
             llm_timeout_seconds=_float("LLM_TIMEOUT_SECONDS", 25.0),
             llm_max_tokens=_int("LLM_MAX_TOKENS", DEFAULT_LLM_MAX_TOKENS),
             llm_mock_mode=_bool("LLM_MOCK_MODE", False),
             max_tool_rounds=_int("AI_MAX_TOOL_ROUNDS", DEFAULT_MAX_TOOL_ROUNDS),
             max_dry_run_calls=_int("AI_MAX_DRY_RUN_CALLS", DEFAULT_MAX_DRY_RUN_CALLS),
+            nacos_config_data_id=_str("NACOS_CONFIG_DATA_ID", "ai-agent-llm.json"),
+            nacos_config_poll_seconds=max(1.0, _float("NACOS_CONFIG_POLL_SECONDS", 5.0)),
             ai_cache_enabled=_bool("AI_CACHE_ENABLED", True),
         )
         if settings.discovery_mode not in {"nacos", "static"}:
@@ -211,10 +225,14 @@ class Settings:
             "judge_service_url": self.judge_service_url,
             "redis": f"{self.redis_host}:{self.redis_port}/{self.redis_db}",
             "llm_mock_mode": self.llm_mock_mode,
+            "llm_default_provider": self.llm_default_provider,
             "llm_model": self.llm_model,
+            "qwen_model": self.qwen_model,
             "llm_timeout_seconds": self.llm_timeout_seconds,
             "llm_max_tokens": self.llm_max_tokens,
             "max_dry_run_calls": self.max_dry_run_calls,
+            "nacos_config_data_id": self.nacos_config_data_id,
             "internal_api_token": "***" if self.internal_api_token else "",
             "llm_api_key": "***" if self.llm_api_key else "",
+            "qwen_api_key": "***" if self.qwen_api_key else "",
         }

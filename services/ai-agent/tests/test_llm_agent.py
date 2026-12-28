@@ -74,6 +74,8 @@ def test_real_llm_mode_tool_loop_streams_tokens_and_events():
         "cached": False,
         "mock": False,
         "mode": "fix",
+        "provider": "deepseek",
+        "model": "deepseek-chat",
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
     assert tokens_text(events) == FINAL_ANSWER

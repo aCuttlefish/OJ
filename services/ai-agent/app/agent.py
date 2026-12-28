@@ -211,6 +211,8 @@ class LLMAgent(BaseAgent):
         *,
         mode: str = "fix",
         history: list[dict] | None = None,
+        provider: str = "",
+        model: str = "",
     ) -> None:
         self.settings = settings
         self.detail = detail
@@ -218,6 +220,8 @@ class LLMAgent(BaseAgent):
         self.executor = executor
         self.backend = backend
         self.mode = mode if mode in {"fix", "hint"} else "fix"
+        self.provider = provider
+        self.model = model
         self.history = [
             {"role": str(item.get("role")), "content": str(item.get("content"))}
             for item in (history or [])
@@ -383,6 +387,8 @@ class LLMAgent(BaseAgent):
             mock=False,
             mode=self.mode,
             usage=self.result.usage.to_dict(),
+            provider=self.provider,
+            model=self.model,
         )
 
 
@@ -395,9 +401,13 @@ def build_agent(
     *,
     mode: str = "fix",
     history: list[dict] | None = None,
+    mock_mode: bool | None = None,
+    provider: str = "",
+    model: str = "",
 ) -> BaseAgent:
-    """按 ``LLM_MOCK_MODE`` 选择执行路径。"""
-    if settings.llm_mock_mode or backend is None:
+    """按运行态 ``mock_mode``（默认读 ``settings.llm_mock_mode``）选择执行路径。"""
+    use_mock = settings.llm_mock_mode if mock_mode is None else bool(mock_mode)
+    if use_mock or backend is None:
         return MockAgent(detail=detail, executor=executor, mode=mode)
     return LLMAgent(
         settings=settings,
@@ -407,4 +417,6 @@ def build_agent(
         backend=backend,
         mode=mode,
         history=history,
+        provider=provider,
+        model=model,
     )

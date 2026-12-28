@@ -51,25 +51,30 @@ def event_done(
     *,
     mode: str = "fix",
     usage: dict | None = None,
+    provider: str = "",
+    model: str = "",
 ) -> dict:
     clean_usage = usage if isinstance(usage, dict) else {
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
     }
-    return {
-        "event": EVENT_DONE,
-        "data": {
-            "cached": bool(cached),
-            "mock": bool(mock),
-            "mode": mode,
-            "usage": {
-                "prompt_tokens": int(clean_usage.get("prompt_tokens") or 0),
-                "completion_tokens": int(clean_usage.get("completion_tokens") or 0),
-                "total_tokens": int(clean_usage.get("total_tokens") or 0),
-            },
+    data: dict[str, Any] = {
+        "cached": bool(cached),
+        "mock": bool(mock),
+        "mode": mode,
+        "usage": {
+            "prompt_tokens": int(clean_usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(clean_usage.get("completion_tokens") or 0),
+            "total_tokens": int(clean_usage.get("total_tokens") or 0),
         },
     }
+    if not mock:
+        if provider:
+            data["provider"] = provider
+        if model:
+            data["model"] = model
+    return {"event": EVENT_DONE, "data": data}
 
 
 def event_error(code: int, message: str, degraded: bool = True) -> dict:

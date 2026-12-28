@@ -140,14 +140,36 @@ class UnavailableBackend(LLMBackend):
 class OpenAIBackend(LLMBackend):
     """真实 LLM 后端：DeepSeek / 通义千问 / 华为云 ModelArts MaaS 等 OpenAI 兼容端点。"""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout_seconds: float | None = None,
+        max_tokens: int | None = None,
+    ) -> None:
         from openai import AsyncOpenAI  # 延迟导入：Mock 模式下不依赖 openai 运行
 
         self.settings = settings
+        self.base_url = (base_url if base_url is not None else (settings.llm_base_url if settings else "")).rstrip("/")
+        self.api_key = api_key if api_key is not None else (settings.llm_api_key if settings else "")
+        self.model = model if model is not None else (settings.llm_model if settings else "")
+        self.timeout_seconds = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else (settings.llm_timeout_seconds if settings else 25.0)
+        )
+        self.max_tokens = (
+            int(max_tokens)
+            if max_tokens is not None
+            else (settings.llm_max_tokens if settings else 2048)
+        )
         self._client = AsyncOpenAI(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key or "sk-not-configured",
-            timeout=settings.llm_timeout_seconds,
+            base_url=self.base_url,
+            api_key=self.api_key or "sk-not-configured",
+            timeout=self.timeout_seconds,
             max_retries=0,
         )
 
@@ -155,14 +177,14 @@ class OpenAIBackend(LLMBackend):
         self, messages: list[dict], tools: list[dict] | None = None
     ) -> AsyncIterator[StreamChunk]:
         kwargs: dict[str, Any] = {
-            "model": self.settings.llm_model,
+            "model": self.model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
             "temperature": 0.2,
         }
-        if self.settings.llm_max_tokens > 0:
-            kwargs["max_tokens"] = self.settings.llm_max_tokens
+        if self.max_tokens > 0:
+            kwargs["max_tokens"] = self.max_tokens
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"

@@ -6,7 +6,25 @@
           <strong style="font-size:16px">AI 调试助手</strong>
           <div style="font-size:12px;color:var(--muted)">提交 #{{ submissionId }} · 智能代码分析</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <select
+            v-if="availableModels.length > 0"
+            v-model="selectedProvider"
+            class="model-select"
+            :disabled="running"
+            aria-label="选择大模型"
+            @change="handleProviderChange"
+          >
+            <option value="">默认（{{ defaultModelLabel }}）</option>
+            <option
+              v-for="item in availableModels"
+              :key="item.id"
+              :value="item.id"
+              :disabled="!item.available"
+            >
+              {{ item.label }}{{ item.available ? '' : '（未配置）' }}
+            </option>
+          </select>
           <div class="mode-toggle" role="tablist" aria-label="诊断模式">
             <button
               type="button"
@@ -104,6 +122,7 @@
 
               <div v-if="turn.done" class="telemetry-footer">
                 <span>{{ turn.mode === 'hint' ? '启发提示' : '完整修复' }}</span>
+                <span v-if="turn.model">模型 {{ turn.model }}</span>
                 <span v-if="turn.cached">已缓存</span>
                 <span v-if="turn.mock">离线模式</span>
                 <span v-if="turn.durationMs > 0">耗时 {{ formatDuration(turn.durationMs) }}</span>
@@ -152,8 +171,8 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { diagnoseStream } from '../api/client'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { diagnoseStream, fetchAiModels } from '../api/client'
 import { extractLastCodeBlock, renderMarkdown } from '../utils/markdown'
 
 const props = defineProps({
@@ -163,6 +182,13 @@ const props = defineProps({
 const emit = defineEmits(['close', 'apply-code'])
 
 const mode = ref('fix')
+const availableModels = ref([])
+const defaultProvider = ref('')
+const selectedProvider = ref('')
+const defaultModelLabel = computed(() => {
+  const found = availableModels.value.find((m) => m.id === defaultProvider.value)
+  return found ? found.label : (defaultProvider.value || '跟随配置')
+})
 const question = ref('')
 const quickQuestions = [
   '为什么报错？怎么改？',
@@ -177,7 +203,16 @@ const scrollArea = ref(null)
 let nextTurnId = 1
 let abortCtrl = null
 
-onMounted(() => {
+onMounted(async () => {
+  try {
+    const info = await fetchAiModels()
+    if (info && Array.isArray(info.models)) {
+      availableModels.value = info.models
+      defaultProvider.value = info.default_provider || ''
+    }
+  } catch {
+    // 兼容旧版后端或网关异常时仍可直接诊断
+  }
   runTurn('', { displayUser: false })
 })
 
@@ -220,6 +255,11 @@ function buildHistoryPayload() {
 function switchMode(nextMode) {
   if (running.value || mode.value === nextMode) return
   mode.value = nextMode
+  resetAndRun()
+}
+
+function handleProviderChange() {
+  if (running.value) return
   resetAndRun()
 }
 
@@ -281,6 +321,8 @@ async function runTurn(userQuestion, { displayUser }) {
     id: nextTurnId++,
     role: 'assistant',
     mode: currentMode,
+    provider: selectedProvider.value || '',
+    model: '',
     toolSteps: [],
     content: '',
     degraded: false,
@@ -306,6 +348,7 @@ async function runTurn(userQuestion, { displayUser }) {
         submissionId: props.submissionId,
         userQuestion,
         mode: currentMode,
+        provider: selectedProvider.value,
         history,
       },
       {
@@ -347,6 +390,8 @@ async function runTurn(userQuestion, { displayUser }) {
             if (data.mode === 'fix' || data.mode === 'hint') {
               reactiveTurn.mode = data.mode
             }
+            if (data.provider) reactiveTurn.provider = String(data.provider)
+            if (data.model) reactiveTurn.model = String(data.model)
             if (data.usage && typeof data.usage === 'object') {
               reactiveTurn.usage = {
                 prompt_tokens: Number(data.usage.prompt_tokens || 0),
@@ -411,6 +456,20 @@ async function runTurn(userQuestion, { displayUser }) {
   border-radius: 6px;
   overflow: hidden;
   background: #f1f5f9;
+}
+.model-select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  padding: 4px 8px;
+  max-width: 170px;
+  cursor: pointer;
+}
+.model-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 .mode-btn {
   border: none;

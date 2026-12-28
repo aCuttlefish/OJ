@@ -37,6 +37,9 @@ class DiagnoseRequest(BaseModel):
     user_question: Optional[str] = Field(default=None, description="用户附加提问，可为空")
     stream: bool = Field(default=True, description="是否返回 SSE 流")
     mode: Literal["fix", "hint"] = Field(default="fix", description="诊断模式：fix 或 hint")
+    provider: Optional[str] = Field(
+        default=None, description="可选模型提供方 ID（如 deepseek / qwen）；留空跟随默认配置"
+    )
     history: list[ChatTurn] = Field(
         default_factory=list, max_length=MAX_HISTORY_INPUT, description="多轮追问历史"
     )
@@ -45,6 +48,8 @@ class DiagnoseRequest(BaseModel):
     def _normalize(self) -> "DiagnoseRequest":
         # 契约：user_question 允许缺省或 null，统一转成空字符串
         self.user_question = (self.user_question or "").strip()
+        raw_provider = (self.provider or "").strip().lower()
+        self.provider = None if (not raw_provider or raw_provider == "auto") else raw_provider
         non_empty = [turn for turn in self.history if turn.content]
         self.history = non_empty[-MAX_HISTORY_KEPT:]
         return self

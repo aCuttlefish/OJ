@@ -238,7 +238,27 @@
 
 ### 5.3 AI Debug Agent 模块（`gateway-auth` 转发至 `ai-agent :8082`）
 
-- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT）
+- **获取可用模型列表与当前默认配置**：`GET /api/v1/ai/models`（需 JWT，不返回任何 API Key）
+  - Response (`200`):
+    ```json
+    {
+      "code": 0,
+      "message": "ok",
+      "data": {
+        "default_provider": "deepseek",
+        "mock_mode": false,
+        "config_source": "nacos",
+        "models": [
+          { "id": "deepseek", "label": "DeepSeek Chat", "model": "deepseek-chat", "available": true },
+          { "id": "qwen", "label": "通义千问 Qwen-Plus", "model": "qwen-plus", "available": true }
+        ]
+      },
+      "request_id": "..."
+    }
+    ```
+  - 动态热更新：当 `DISCOVERY_MODE=nacos` 时，`ai-agent` 默认每 5 秒轮询 Nacos 配置中心的 `ai-agent-llm.json`（`group=DEFAULT_GROUP`），推荐通过 `api_key_env` 引用环境变量名，避免在控制台存放明文密钥；修改配置后无需重启容器即可生效。
+
+- **AI 错因诊断与验证**：`POST /api/v1/ai/diagnose`（需 JWT；可选字段 `provider` 指定模型提供方如 `"deepseek"` / `"qwen"`，留空跟随默认配置，未知值返回 `40001`）
   - **前置校验与流启动顺序（严禁颠倒，防止 IDOR 越权绕过与流开始后无法返回 403/404 HTTP 状态码）**：
     1. 校验 `X-User-Id` 为正整数（否则 HTTP `401` + `40101`）；
     2. **在检查 Redis 缓存与创建 SSE `StreamingResponse` 之前**，先调用 `GET /internal/v1/submissions/{submission_id}/detail`：若不存在直接返回 HTTP `404` JSON `40401`；若 `detail.user_id != X-User-Id && X-User-Role != "admin"` 直接返回 HTTP `403` JSON `40301`；

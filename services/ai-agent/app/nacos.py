@@ -142,6 +142,27 @@ class NacosClient:
             return True, code
         return code in (10200, 200), code
 
+    async def get_config(self, data_id: str, group: str | None = None) -> str | None:
+        """从 Nacos 配置中心读取配置文本（404 或网络异常时返回 None）。"""
+        params: dict[str, str] = {"dataId": data_id, "group": group or self.group}
+        if self.namespace:
+            params["tenant"] = self.namespace
+        try:
+            response = await self._client.get(
+                f"{self.base_url}/nacos/v1/cs/configs", params=params
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("nacos get_config error data_id=%s err=%s", data_id, exc)
+            return None
+        if response.status_code == 404:
+            return None
+        if response.status_code != NACOS_OK:
+            logger.warning(
+                "nacos get_config failed data_id=%s status=%s", data_id, response.status_code
+            )
+            return None
+        return response.text
+
     async def deregister(self, service: str, ip: str, port: int) -> bool:
         params = self._instance_params(service)
         params.update({"ip": ip, "port": str(port), "ephemeral": "true"})

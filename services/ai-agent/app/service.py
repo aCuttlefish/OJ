@@ -132,15 +132,22 @@ class DiagnoseService:
         *,
         mode: str = "fix",
         history: list[dict] | None = None,
+        mock_mode: bool | None = None,
+        backend: LLMBackend | None = None,
+        provider: str = "",
+        model: str = "",
     ) -> BaseAgent:
         return build_agent(
             settings=self.settings,
             detail=detail,
             user_question=user_question,
             executor=executor,
-            backend=self.llm_backend,
+            backend=backend if backend is not None else self.llm_backend,
             mode=mode,
             history=history,
+            mock_mode=mock_mode,
+            provider=provider,
+            model=model,
         )
 
     # —— 缓存读写（fail-open，Redis 故障不影响诊断）——

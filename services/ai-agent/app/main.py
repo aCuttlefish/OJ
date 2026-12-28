@@ -25,7 +25,8 @@ from .envelope import (
     json_error,
 )
 from .errors import install_exception_handlers
-from .llm import LLMBackend, OpenAIBackend, UnavailableBackend
+from .llm import LLMBackend
+from .llm_config import LLMConfigManager
 from .nacos import NacosClient, NacosRegistry
 from .narrative import build_rule_based_analysis, chunk_text
 from .observability import (
@@ -69,6 +70,7 @@ class Runtime:
         llm_backend: LLMBackend | None,
         nacos_registry: NacosRegistry | None,
         service: DiagnoseService,
+        llm_config: LLMConfigManager | None = None,
     ) -> None:
         self.settings = settings
         self.resolver = resolver
@@ -78,14 +80,17 @@ class Runtime:
         self.llm_backend = llm_backend
         self.nacos_registry = nacos_registry
         self.service = service
+        self.llm_config = llm_config or LLMConfigManager(settings, injected_backend=llm_backend)
 
     async def start(self) -> None:
         if self.nacos_registry is not None:
             await self.nacos_registry.start()
+        await self.llm_config.start()
         if not await self.cache.ping():
             logger.warning("Redis 不可达：诊断缓存自动降级为 fail-open（不影响主流程）")
 
     async def shutdown(self) -> None:
+        await self.llm_config.stop()
         if self.nacos_registry is not None:
             await self.nacos_registry.stop()
         await self.problem_client.close()
@@ -106,32 +111,29 @@ def build_runtime(
     nacos_client: NacosClient | None = None,
 ) -> Runtime:
     nacos_registry: NacosRegistry | None = None
+    active_nacos_client: NacosClient | None = nacos_client
     if settings.use_nacos:
-        nacos_registry = NacosRegistry(settings, nacos_client or NacosClient(settings))
+        if active_nacos_client is None:
+            active_nacos_client = NacosClient(settings)
+        nacos_registry = NacosRegistry(settings, active_nacos_client)
     resolver = ServiceResolver(settings, nacos_registry)
 
     problem_client = ProblemClient(settings, resolver, transport=problem_transport)
     judge_client = JudgeClient(settings, resolver, transport=judge_transport)
     cache_backend: CacheBackend = cache or RedisCache(settings.redis_url)
 
-    backend = llm_backend
-    if backend is None and not settings.llm_mock_mode:
-        if not settings.llm_api_key:
-            backend = UnavailableBackend("LLM_API_KEY 未配置，无法调用云端大模型")
-            logger.warning("LLM_MOCK_MODE=false 但未配置 LLM_API_KEY，真实模式将直接走 50302 规则降级")
-        else:
-            try:
-                backend = OpenAIBackend(settings)
-            except Exception as exc:  # pragma: no cover - 依赖缺失等极端情况
-                backend = UnavailableBackend(f"无法初始化 OpenAI 客户端：{exc}")
-                logger.warning("初始化 OpenAI 客户端失败：%s", exc)
+    llm_config = LLMConfigManager(
+        settings=settings,
+        nacos_client=active_nacos_client,
+        injected_backend=llm_backend,
+    )
 
     service = DiagnoseService(
         settings=settings,
         problem_client=problem_client,
         judge_client=judge_client,
         cache=cache_backend,
-        llm_backend=backend,
+        llm_backend=llm_backend,
     )
     return Runtime(
         settings=settings,
@@ -139,9 +141,10 @@ def build_runtime(
         problem_client=problem_client,
         judge_client=judge_client,
         cache=cache_backend,
-        llm_backend=backend,
+        llm_backend=llm_backend,
         nacos_registry=nacos_registry,
         service=service,
+        llm_config=llm_config,
     )
 
 
@@ -198,15 +201,18 @@ async def _drain_agent(agent: BaseAgent) -> tuple[AgentResult, dict | None]:
     return agent.result, error_data
 
 
-async def _sse_from_cache(cached: dict):
+async def _sse_from_cache(cached: dict, *, provider: str = "", model: str = ""):
     analysis = cached.get("analysis") or ""
     if analysis:
         yield sse_event(EVENT_TOKEN, {"content": analysis})
+    is_mock = bool(cached.get("mock"))
     done = event_done(
         cached=True,
-        mock=bool(cached.get("mock")),
+        mock=is_mock,
         mode=cached.get("mode") or "fix",
         usage=_normalize_usage(cached.get("usage")),
+        provider="" if is_mock else provider,
+        model="" if is_mock else model,
     )
     yield sse_event(done["event"], done["data"])
 
@@ -319,6 +325,21 @@ def create_app(
         payload, content_type = metrics_payload()
         return Response(content=payload, headers={"Content-Type": content_type})
 
+    @app.get("/api/v1/ai/models")
+    async def list_models(request: Request) -> JSONResponse:
+        request_id = current_request_id(request.headers.get("X-Request-Id", ""))
+        user_id = parse_user_id(request.headers.get("X-User-Id"))
+        if user_id is None:
+            raise ApiError(401, CODE_UNAUTHORIZED, "缺少或非法的用户身份（X-User-Id）")
+        return JSONResponse(
+            content=envelope(
+                code=CODE_OK,
+                message="ok",
+                data=runtime.llm_config.public_models_payload(),
+                request_id=request_id,
+            )
+        )
+
     # --------------------------- 核心诊断接口 --------------------------- #
     @app.post("/api/v1/ai/diagnose")
     async def diagnose(payload: DiagnoseRequest, request: Request):
@@ -331,6 +352,9 @@ def create_app(
         if user_id is None:
             raise ApiError(401, CODE_UNAUTHORIZED, "缺少或非法的用户身份（X-User-Id）")
         user_role = (request.headers.get("X-User-Role") or "user").strip().lower()
+
+        # 1.5) 解析动态模型配置（支持请求体指定 provider 或跟随 Nacos 默认配置）
+        resolved_llm = runtime.llm_config.resolve(payload.provider)
 
         # 2) 在检查缓存与创建 StreamingResponse 之前，先拉提交上下文
         detail = await runtime.service.fetch_detail(payload.submission_id, request_id)
@@ -345,8 +369,8 @@ def create_app(
         is_followup = len(history_dicts) > 0
         terminal = is_terminal_status(detail)
         cacheable = terminal and not is_followup
-        runtime_mode = "mock" if settings.llm_mock_mode else "llm"
-        model_tag = "mock" if settings.llm_mock_mode else settings.llm_model
+        runtime_mode = "mock" if resolved_llm.mock_mode else "llm"
+        model_tag = "mock" if resolved_llm.mock_mode else resolved_llm.model
         cache_key = compute_cache_key(
             detail,
             user_question,
@@ -357,17 +381,26 @@ def create_app(
 
         def _hit_response(cached_payload: dict):
             AI_CACHE_HITS_TOTAL.labels(stream="true" if stream else "false").inc()
+            is_mock = bool(cached_payload.get("mock"))
             if stream:
                 return StreamingResponse(
-                    _sse_from_cache(cached_payload),
+                    _sse_from_cache(
+                        cached_payload,
+                        provider="" if is_mock else resolved_llm.provider_id,
+                        model="" if is_mock else resolved_llm.model,
+                    ),
                     media_type=SSE_CONTENT_TYPE,
                     headers=SSE_HEADERS,
                 )
+            hit_data = _cache_data_for_response(cached_payload, cached_hit=True)
+            if not is_mock:
+                hit_data["provider"] = resolved_llm.provider_id
+                hit_data["model"] = resolved_llm.model
             return JSONResponse(
                 content=envelope(
                     code=CODE_OK,
                     message="ok",
-                    data=_cache_data_for_response(cached_payload, cached_hit=True),
+                    data=hit_data,
                     request_id=request_id,
                 )
             )
@@ -385,7 +418,7 @@ def create_app(
                 if is_leader:
                     flight = candidate
                     break
-                wait_timeout = max(settings.llm_timeout_seconds * 2, 30.0)
+                wait_timeout = max(resolved_llm.timeout_seconds * 2, 30.0)
                 try:
                     shared = await asyncio.wait_for(asyncio.shield(candidate), timeout=wait_timeout)
                 except Exception:
@@ -425,7 +458,7 @@ def create_app(
                             "suggested_code": "",
                             "tool_trace": [],
                             "cached": False,
-                            "mock": bool(settings.llm_mock_mode),
+                            "mock": bool(resolved_llm.mock_mode),
                             "degraded": True,
                             "mode": diagnose_mode,
                             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
@@ -445,6 +478,10 @@ def create_app(
             executor,
             mode=diagnose_mode,
             history=history_dicts,
+            mock_mode=resolved_llm.mock_mode,
+            backend=resolved_llm.backend,
+            provider=resolved_llm.provider_id,
+            model=resolved_llm.model,
         )
 
         # 6) 流式：返回 StreamingResponse 之后才真正发起 LLM / dry-run 调用
@@ -480,6 +517,9 @@ def create_app(
             "mode": result.mode,
             "usage": result.usage.to_dict(),
         }
+        if not result.mock:
+            data["provider"] = resolved_llm.provider_id
+            data["model"] = resolved_llm.model
         if degraded:
             # 契约：降级仍返回 HTTP 200，业务码 50302（避免触发网关熔断）
             return JSONResponse(

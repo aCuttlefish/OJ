@@ -490,3 +490,35 @@ func TestAdminProblemRoutesRequireJWTAndInjectIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestAIModelsRouteRequiresJWTAndProxiesToAIAgent(t *testing.T) {
+	var seenPath, seenUID string
+	aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		seenUID = r.Header.Get("X-User-Id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"message":"ok","data":{"default_provider":"deepseek","models":[]},"request_id":"req"}`))
+	}))
+	defer aiServer.Close()
+
+	h, jwtMgr, _ := setupTestRouter(t, "", aiServer.URL, newMemUserRepo(), &stubRedisPinger{})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ai/models", nil)
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/ai/models without JWT: got %d, want 401", w.Code)
+	}
+
+	tok, err := jwtMgr.Generate(2, "student1", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/ai/models", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || seenPath != "/api/v1/ai/models" || seenUID != "2" {
+		t.Fatalf("GET /api/v1/ai/models with JWT: code=%d path=%s uid=%s body=%s", w.Code, seenPath, seenUID, w.Body.String())
+	}
+}
