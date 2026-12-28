@@ -1,4 +1,4 @@
-"""Locust 压测脚本（对应 docs/04-evaluation-plan.md 实验一 / 实验二）。
+"""Locust 压测脚本（对应 docs/04-软件体系结构评估报告.md 第 3.1、3.2 节）。
 
 覆盖两类负载：
 1. ``ProblemReadUser`` —— 题库读取缓存对比（配合 problem-submission 的 CACHE_ENABLED=false|true）；

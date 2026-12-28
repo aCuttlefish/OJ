@@ -1,4 +1,4 @@
-"""统一 JSON 响应信封与错误码（docs/03-api-contract.md 第 2 节）。"""
+"""统一 JSON 响应信封与错误码（docs/03-接口与消息契约.md 第 2 节）。"""
 
 from __future__ import annotations
 

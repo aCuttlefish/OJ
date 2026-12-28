@@ -57,5 +57,5 @@ docker build -t oj-frontend:test .
 
 ## 相关文档
 
-- [接口与消息契约](../docs/03-api-contract.md)
+- [接口与消息契约](../docs/03-接口与消息契约.md)
 - [网关服务说明](../services/gateway-auth/README.md)

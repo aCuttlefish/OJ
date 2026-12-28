@@ -1,6 +1,6 @@
 """Nacos 2.x HTTP v1 注册、心跳与查询（Python 端统一走 8848 HTTP，不用 gRPC）。
 
-契约细则（docs/03-api-contract.md 第 1 节）：
+契约细则（docs/03-接口与消息契约.md 第 1 节）：
 - 注册 ``POST /nacos/v1/ns/instance``，query 传**裸服务名** ``serviceName=judge-worker``、
   ``groupName=DEFAULT_GROUP``、``ephemeral=true``；``namespaceId`` 为空时不传。
 - 心跳 ``PUT /nacos/v1/ns/instance/beat``，``beat`` JSON 必须完整包含

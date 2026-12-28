@@ -1,6 +1,6 @@
 """RabbitMQ 判题任务消费者（后台守护线程）。
 
-队列声明参数（docs/03-api-contract.md 第 7 节）：
+队列声明参数（docs/03-接口与消息契约.md 第 6.1 节）：
 - Exchange ``oj.judge.exchange``（``direct``, ``durable=True``, ``auto_delete=False``, ``arguments=None``）
 - Queue ``oj.judge.queue``（``durable=True``, ``auto_delete=False``, ``exclusive=False``, ``arguments=None``）
 - RoutingKey ``judge.task``

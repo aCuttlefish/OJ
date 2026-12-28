@@ -1,6 +1,6 @@
 """判题任务处理器：MQ 消息 → 状态机回写（JUDGING → 终态）→ 沙箱判题。
 
-完整状态机（docs/03-api-contract.md 6.1 / 7）：
+完整状态机（docs/03-接口与消息契约.md 第 5、6.1 节）：
 1. 收到 MQ 消息后，先 ``PUT /internal/v1/submissions/{id}/status`` 仅传 ``{"status": "JUDGING"}``；
 2. ``GET /internal/v1/problems/{pid}/testcases`` 拉取隐藏测试用例与题目限制；
 3. 调沙箱判题；

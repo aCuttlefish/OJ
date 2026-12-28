@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Frozen business error codes from docs/03-api-contract.md.
+// Frozen business error codes from docs/03-接口与消息契约.md.
 const (
 	CodeOK             = 0
 	CodeValidation     = 40001

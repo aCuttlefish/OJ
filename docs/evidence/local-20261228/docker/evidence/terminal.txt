@@ -8,7 +8,7 @@ $ sha256sum ../../../engine/problem-submission
 1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  ../../../engine/problem-submission
 $ bash run.sh
 === OJ | isolated Linux guest | offline build ===
-Mon Dec 28 11:31:15 UTC 2026
+Mon Dec 28 12:09:38 UTC 2026
 Linux 6.12.117+deb13-cloud-amd64 x86_64 GNU/Linux
 1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue qlen 1000
     link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
@@ -20,9 +20,9 @@ $ docker-registry --version
 docker-registry github.com/docker/distribution 2.8.3+ds1
 $ ls -lh
 total 27M
--rw-r--r--    1 root     root         348 Dec 28 11:31 Dockerfile.offline
--rw-r--r--    1 root     root        7.3M Dec 28 11:31 alpine-rootfs.tar
--rwxr-xr-x    1 root     root       19.5M Dec 28 11:31 problem-submission
+-rw-r--r--    1 root     root         348 Dec 28 12:09 Dockerfile.offline
+-rw-r--r--    1 root     root        7.3M Dec 28 12:09 alpine-rootfs.tar
+-rwxr-xr-x    1 root     root       19.5M Dec 28 12:09 problem-submission
 $ sha256sum problem-submission
 1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  problem-submission
 --- 02   Runtime image definition ---
@@ -42,70 +42,84 @@ $ docker build --network=none --pull=false -f Dockerfile.offline -t 127.0.0.1:15
 DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
             BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
             environment-variable.
+Sending build context to Docker daemon  557.1kB
+Sending build context to Docker daemon  2.785MB
+Sending build context to Docker daemon  3.342MB
+Sending build context to Docker daemon  4.456MB
+Sending build context to Docker daemon  7.799MB
+Sending build context to Docker daemon  10.58MB
+Sending build context to Docker daemon  13.37MB
+Sending build context to Docker daemon   15.6MB
+Sending build context to Docker daemon  17.27MB
+Sending build context to Docker daemon  20.05MB
+Sending build context to Docker daemon  22.28MB
+Sending build context to Docker daemon  24.51MB
+Sending build context to Docker daemon  26.18MB
+Sending build context to Docker daemon  28.18MB
 Step 1/8 : FROM scratch
  --->
 Step 2/8 : ADD alpine-rootfs.tar /
- ---> 40c5088b042f
+ ---> 3ecbc8fbad78
 Step 3/8 : ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
- ---> Running in e40e3ad88565
- ---> Removed intermediate container e40e3ad88565
- ---> 9664fac68f2c
+ ---> Running in 410eb710bf85
+ ---> Removed intermediate container 410eb710bf85
+ ---> 44c6d9ce7085
 Step 4/8 : RUN addgroup -S oj && adduser -S -G oj oj     && mkdir -p /tmp/nacos/log /tmp/nacos/cache     && chown -R oj:oj /tmp/nacos
- ---> Running in 0e44abe92c61
- ---> Removed intermediate container 0e44abe92c61
- ---> 87263228c486
+ ---> Running in 87c07e53fd5b
+ ---> Removed intermediate container 87c07e53fd5b
+ ---> ffc6e8e39bf7
 Step 5/8 : COPY problem-submission /usr/local/bin/problem-submission
- ---> 4c9da88e08fb
+ ---> cc2f7155e577
 Step 6/8 : USER oj
- ---> Running in 254c88da4c13
- ---> Removed intermediate container 254c88da4c13
- ---> b1ba3cd7b5c6
+ ---> Running in 3ddcb4f6c902
+ ---> Removed intermediate container 3ddcb4f6c902
+ ---> c3af231d059d
 Step 7/8 : EXPOSE 8081
- ---> Running in 22ea0a59cc7f
- ---> Removed intermediate container 22ea0a59cc7f
- ---> a719edeaf05f
+ ---> Running in c916c444f6cc
+ ---> Removed intermediate container c916c444f6cc
+ ---> a38b3f48c958
 Step 8/8 : ENTRYPOINT ["problem-submission"]
- ---> Running in 7bdf3345e0e1
- ---> Removed intermediate container 7bdf3345e0e1
- ---> 480aefd37083
-Successfully built 480aefd37083
+ ---> Running in 860e81c4b806
+ ---> Removed intermediate container 860e81c4b806
+ ---> 9c9c6fa366c0
+Successfully built 9c9c6fa366c0
 Successfully tagged 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 $ docker image ls
-REPOSITORY                              TAG       IMAGE ID       CREATED        SIZE
-127.0.0.1:15152/oj/problem-submission   7f7b8b7   480aefd37083   1 second ago   27.9MB
+REPOSITORY                              TAG       IMAGE ID       CREATED                  SIZE
+127.0.0.1:15152/oj/problem-submission   7f7b8b7   9c9c6fa366c0   Less than a second ago   27.9MB
 --- 04   Publish to the local registry ---
 $ docker push 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 The push refers to repository [127.0.0.1:15152/oj/problem-submission]
-d9b963d50f14: Pushed
+8b0e0740223a: Pushed
 0b44b2151d78: Pushed
-a163506c84f3: Pushed
-7f7b8b7: digest: sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e size: 947
+f7920a70997d: Pushed
+7f7b8b7: digest: sha256:f4e3960ab628c02b2b2fe837decbf6f0921bbefb94a2d355f9e92f114975aa3b size: 947
 --- 05   Remove this local tag and pull from the registry ---
 $ docker image rm 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 Untagged: 127.0.0.1:15152/oj/problem-submission:7f7b8b7
-Untagged: 127.0.0.1:15152/oj/problem-submission@sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e
-Deleted: sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
-Deleted: sha256:a719edeaf05fee4ba7910509d6c77fb4c5668f36fa66d75b9b7414e9ea89cb06
-Deleted: sha256:b1ba3cd7b5c6fa22d428a36bfb513b9b06f056e478ab124af4ba328bb317a295
-Deleted: sha256:4c9da88e08fb268b56d73120b8ada151e312b9ce0a63ddd4556fa47e22fe6068
-Deleted: sha256:7e8759852960745dce69120731eee55bde7fba40068b9c261c2aec30034ea23a
-Deleted: sha256:87263228c4867566462fe95a19b9277abc8d87b7c9aec1e83f00e5179d81130b
-Deleted: sha256:d4405b3aa8f61364bb8315d30e783b3df07551be8731b9b1d452d2c92e966b05
-Deleted: sha256:9664fac68f2c7a3447b1c6039364dfeca70c9bcd2dbef0f10bdf39c43f542b87
-Deleted: sha256:40c5088b042fd9634e52cf91cd7bb0c73d4f16cfbb95a1536e391cb313360199
+Untagged: 127.0.0.1:15152/oj/problem-submission@sha256:f4e3960ab628c02b2b2fe837decbf6f0921bbefb94a2d355f9e92f114975aa3b
+Deleted: sha256:9c9c6fa366c07afcda120c6bb292b015a4796baeff1cd505b71cb6f53e1aeddc
+Deleted: sha256:a38b3f48c9589240e3b0a4a08988c691e2522148d534f7013d51fc6df93ef2df
+Deleted: sha256:c3af231d059d55207a387a38ef462e3a5d76b7a9a04721eeaa1caa5f1793f559
+Deleted: sha256:cc2f7155e5774a8e7f34696790098903f49453c50fd622b1c8c38131f8e88580
+Deleted: sha256:93936180ef49bbeba8b474b01775d508e7938250f6c2f6c3c6cfb0f1b69661c3
+Deleted: sha256:ffc6e8e39bf7560366f315be57489878110a7f5e265bb4ded936c2cd40e50b57
+Deleted: sha256:3c36d0acc48d18e4c08e77bee17e589cb8d17722dafc7b0d544302ebbc88cd91
+Deleted: sha256:44c6d9ce7085c6904b9d9d97792efc5c203bbc0336a54a79932e339db3bec80d
+Deleted: sha256:3ecbc8fbad7858072624b167e4695e1bc0334441d46450306de58ddc4d119cc5
 Deleted: sha256:0b44b2151d78267ab6f2c76208c3be18688f49b2b0afd6852a9533f2cce121c5
 $ docker pull 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 7f7b8b7: Pulling from oj/problem-submission
 17a39c0ba978: Pull complete
-824942f2daf2: Pull complete
-3f5fd6310352: Pull complete
-Digest: sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e
+9a00ba7708c8: Pull complete
+87dcdeb3ed7c: Pull complete
+Digest: sha256:f4e3960ab628c02b2b2fe837decbf6f0921bbefb94a2d355f9e92f114975aa3b
 Status: Downloaded newer image for 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 $ docker image inspect -f '{{.RepoDigests}}' 127.0.0.1:15152/oj/problem-submission:7f7b8b7
-[127.0.0.1:15152/oj/problem-submission@sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e]
-Built ID   sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
-Pulled ID  sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
+[127.0.0.1:15152/oj/problem-submission@sha256:f4e3960ab628c02b2b2fe837decbf6f0921bbefb94a2d355f9e92f114975aa3b]
+Built ID   sha256:9c9c6fa366c07afcda120c6bb292b015a4796baeff1cd505b71cb6f53e1aeddc
+Pulled ID  sha256:9c9c6fa366c07afcda120c6bb292b015a4796baeff1cd505b71cb6f53e1aeddc
 --- 06   Verify the runtime user and binary ---
 $ docker run --rm --network=none --entrypoint id 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 uid=100(oj) gid=101(oj) groups=101(oj)
@@ -113,7 +127,7 @@ $ docker run --rm --network=none --entrypoint sha256sum 127.0.0.1:15152/oj/probl
 1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  /usr/local/bin/problem-submission
 --- 07   Start a container without external dependencies ---
 $ docker run -d --name oj-check --network=none --env-file /run/oj.env 127.0.0.1:15152/oj/problem-submission:7f7b8b7
-773e5d4f872309db4f65269b084dd6486ffdf8a5115361da7bdaece4a36c4c88
+d4fff8e61c40a2252a5429f13841215b4cc39dec799f7fed2e47e71229724953
 $ docker ps --format '{{.Names}} {{.Status}} {{.Image}}'
 oj-check Up 3 seconds 127.0.0.1:15152/oj/problem-submission:7f7b8b7
 $ docker exec oj-check netstat -lnt
@@ -130,4 +144,4 @@ $ docker ps --format '{{.Names}} {{.Status}}'
 Scope: image build, loopback registry, pull, non-root execution and socket.
 This isolated run does not check end-to-end business availability.
 === END OF OJ EXPERIMENT: PASS ===
-[  105.051249] reboot: Power down
+[   93.674171] reboot: Power down

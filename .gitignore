@@ -23,6 +23,7 @@ Thumbs.db
 *.ova
 *.ovf
 *.mp4
+!/docs/第二组-微服务在线评测系统与AI调试助手-实机演示.mp4
 *.mkv
 
 # Go

@@ -1,0 +1,3 @@
+*.png binary
+*.raw binary
+*.txt text eol=lf

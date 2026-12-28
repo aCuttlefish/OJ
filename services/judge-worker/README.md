@@ -81,5 +81,5 @@ python -m pytest -q
 
 ## 相关文档
 
-- [接口与消息契约](../../docs/03-api-contract.md)
-- [软件详细设计](../../docs/06-detailed-design.md)
+- [接口与消息契约](../../docs/03-接口与消息契约.md)
+- [软件详细设计](../../docs/06-软件详细设计.md)
