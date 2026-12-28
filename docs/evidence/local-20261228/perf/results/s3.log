@@ -1,0 +1,31 @@
+[local] temporary data: Run-bQ9oMQJW
+[local] PostgreSQL 17.12 | problems: 106 | Redis: PONG
+[local] RabbitMQ 4.0.5 | ready
+[local] 8080 {"dependencies":{"opengauss":"ok","redis":"ok"},"service":"gateway-auth","status":"ok"}
+[local] 8081 {"dependencies":{"opengauss":"ok","rabbitmq":"ok","redis":"ok"},"service":"problem-submission","status":"ok"}
+[local] 8082 {"status":"ok","service":"ai-agent","dependencies":{"redis":"ok"}}
+[local] 8083 {"status":"ok","service":"judge-worker","dependencies":{"rabbitmq":"ok"}}
+[local] ready | static discovery | AI mock | 1 worker
+S3 / before / 2026-12-28 19:30:58 +0800
+PIDs GATEWAY=137 PROBLEM=136 WORKER=138 AI=139
+POST A+B -> HTTP 202, id=1, 14.378 ms
+GET submission 1 -> WA, observed at 222.834 ms
+POST diagnose -> HTTP 200, code=0, 109.148 ms, mock=True, cached=False, degraded=False
+ai-agent PID 139 exited
+S3 / during / 2026-12-28 19:30:58 +0800
+PIDs GATEWAY=137 PROBLEM=136 WORKER=138
+POST diagnose -> HTTP 503, code=50301, 3.123 ms, transport failure
+POST diagnose -> HTTP 503, code=50301, 0.851 ms, transport failure
+POST diagnose -> HTTP 503, code=50301, 0.583 ms, transport failure
+POST diagnose -> HTTP 503, code=50301, 0.532 ms, circuit open
+GET problem 1 -> HTTP 200, 1.769 ms
+POST A+B -> HTTP 202, id=2, 7.901 ms
+GET submission 2 -> AC, observed at 211.977 ms
+S3 / after / 2026-12-28 19:30:59 +0800
+PIDs GATEWAY=137 PROBLEM=136 WORKER=138 AI=202
+GET ai-agent /health -> ok
+Allowing the 15 s circuit-breaker cooldown (remaining wait 14.589 s)
+POST diagnose -> HTTP 200, code=0, 102.179 ms, mock=True, cached=False, degraded=False
+GET problem 1 -> HTTP 200, 1.375 ms
+Successful diagnostic observed 15.604 s after last failed request; scheduled check, not minimum recovery time.
+PASS: same-build process restart only. No upgrade or rollback tested.

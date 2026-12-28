@@ -1,0 +1,9 @@
+services/ai-agent
+$ python -m pytest -q -p no:cacheprovider --disable-warnings tests
+.............................................................            [100%]
+61 passed in 0.45s
+services/judge-worker
+$ python -m pytest -q -p no:cacheprovider --disable-warnings tests
+........................................................................ [ 76%]
+......................                                                   [100%]
+94 passed, 1 warning in 14.02s

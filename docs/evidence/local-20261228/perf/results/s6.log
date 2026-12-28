@@ -1,0 +1,29 @@
+[local] temporary data: Run-38tnCSIL
+[local] PostgreSQL 17.12 | problems: 106 | Redis: PONG
+[local] RabbitMQ 4.0.5 | ready
+[local] 8080 {"dependencies":{"opengauss":"ok","redis":"ok"},"service":"gateway-auth","status":"ok"}
+[local] 8081 {"dependencies":{"opengauss":"ok","rabbitmq":"ok","redis":"ok"},"service":"problem-submission","status":"ok"}
+[local] 8082 {"status":"ok","service":"ai-agent","dependencies":{"redis":"ok"}}
+[local] 8083 {"status":"ok","service":"judge-worker","dependencies":{"rabbitmq":"ok"}}
+[local] ready | static discovery | AI mock | 1 worker
+S6 / before / 2026-12-28 19:31:21 +0800
+PIDs GATEWAY=345 PROBLEM=344 WORKER=346 AI=347
+POST A+B -> HTTP 202, id=1, 12.057 ms
+GET submission 1 -> WA, observed at 252.099 ms
+POST diagnose -> HTTP 200, code=0, 127.074 ms, mock=True, cached=False, degraded=False
+ai-agent PID 347 exited
+S6 / after / 2026-12-28 19:31:22 +0800
+PIDs GATEWAY=345 PROBLEM=344 WORKER=346 AI=405
+GET ai-agent /health -> ok
+Local model stub -> HTTP 503; AI mock disabled
+POST diagnose -> HTTP 200, code=50302, 491.986 ms, mock=False, cached=False, degraded=True
+Rule output: "【基础错因分析（规则生成，未使用大模型）】\n- 提交 #1，题目《A + B Problem》，语言 python，判题状态 WA（答案错误）。\n- 通过用例 0/5，耗时 15ms，题目时限 2000ms。\n- 首个失败用例（第 1 个）：输入 `1 2\n`，期望 `3\n`，实际 `-1\n`。\n- 初步判断：常见原因是边界条件（0、负数、极大值）、分支条件"
+Model stub received 1 request(s)
+POST diagnose -> HTTP 200, code=50302, 8.787 ms, mock=False, cached=False, degraded=True
+Rule output: "【基础错因分析（规则生成，未使用大模型）】\n- 提交 #1，题目《A + B Problem》，语言 python，判题状态 WA（答案错误）。\n- 通过用例 0/5，耗时 15ms，题目时限 2000ms。\n- 首个失败用例（第 1 个）：输入 `1 2\n`，期望 `3\n`，实际 `-1\n`。\n- 初步判断：常见原因是边界条件（0、负数、极大值）、分支条件"
+Model stub received 1 request(s)
+POST diagnose SSE -> HTTP 200, token before error 50302, 7.391 ms
+GET problem 1 -> HTTP 200, 7.051 ms
+POST A+B -> HTTP 202, id=2, 11.521 ms
+GET submission 2 -> AC, observed at 215.448 ms
+PASS: local upstream HTTP 503, JSON and SSE rule fallback. No external provider contacted.

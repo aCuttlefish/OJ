@@ -1,0 +1,14 @@
+Local Uvicorn + real SDK; local provider stub, test detail and in-memory cache.
+S6  Times in ms. First = first full SSE frame. Total = complete response.
+Fault          Mode  Limit   n  HTTP   Code  First50    Total50      Max
+upstream-401   JSON    500  10   200  50302        -      48.03    55.98
+upstream-401   SSE     500  10   200  50302    43.49      43.98    47.79
+upstream-429   JSON    500  10   200  50302        -      51.89   175.89
+upstream-429   SSE     500  10   200  50302    43.55      43.95    51.90
+read-timeout   JSON    500  10   200  50302        -     555.02   657.83
+read-timeout   SSE     500  10   200  50302   522.79     523.81   704.60
+Validated fallback for TLE, no cache write, no judge call.
+read-timeout   SSE   25000   1   200  50302 25012.25   25013.64 25013.64
+S5  10 identical requests, 10 context reads, 1 provider call, 9 reused.
+S7  Different owner: 403 / 40301 before SSE, 0 added model or judge calls.
+S5  Changed question: 1 new call. No live provider was used.

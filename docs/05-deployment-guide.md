@@ -4,7 +4,9 @@
 
 ## 1. 环境与镜像设计
 
-项目部署记录使用 Ubuntu 22.04 LTS、4 vCPU、8 GiB 内存、Docker Engine 29.8.2、Docker Compose v5.5.1。单机复现建议预留 20 GiB 可用磁盘，使用支持 BuildKit 的 Docker Engine 和 Compose v2 命令。下文命令在 Bash 中执行，Windows 可使用已接入 Docker Desktop 的 WSL 2。
+华为云部署记录使用 Ubuntu 22.04 LTS、4 vCPU、8 GiB 内存、Docker Engine 29.8.2、Docker Compose v5.5.1。单机复现建议预留 20 GiB 可用磁盘，使用支持 BuildKit 的 Docker Engine 和 Compose v2 命令。下文命令在 Bash 中执行，Windows 可使用已接入 Docker Desktop 的 WSL 2。
+
+单机 Compose 的操作步骤见第 2 至 4 节。12 月 28 日另做了两项本地验证，分别检查**镜像能否发布、取回并启动**（第 3.3 节）和**各服务能否协作完成一次提交与诊断**（第 4.4 节）。两次实验使用不同环境，均未在本轮启动整套 11 个容器。
 
 ### 1.1 五个自研镜像
 
@@ -98,6 +100,26 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 
 默认单机的 11 个容器由 4 个基础组件、5 个自研应用和 2 个监控组件组成。容器显示运行中只能说明主进程尚在运行，业务是否就绪还要结合接口和功能检查。
 
+### 3.3 题库服务镜像的离线发布与回读实测
+
+实验选用提交 `7f7b8b7` 的 `problem-submission`。首次准备依赖需要联网。宿主机用 Go 1.22.12 [编译服务](evidence/local-20261228/docker/evidence/01_compile.png)，随后在无外部网卡的 Linux 虚拟机内运行 Docker Engine 26.1.4 和临时镜像仓库。复验所需的环境、校验值与运行命令见[离线实验说明](evidence/local-20261228/docker/README.md)，各步输出可查[完整终端记录](evidence/local-20261228/docker/evidence/terminal.txt)。
+
+**第一步，构建并标记镜像。** [离线 Dockerfile](evidence/local-20261228/docker/engine/Dockerfile.offline) 导入预先准备的 Alpine 3.19 根文件系统，复制编译好的程序并设置启动用户。八步构建完成后，`docker image ls` 显示镜像 ID 为 `480aefd37083`，体积为 27.9 MB。第 1 节的 39.5 MB 来自云端常规构建，两次的构建环境与基础层不同，不能据此计算体积优化幅度。
+
+![离线构建完成，镜像标签为 7f7b8b7，体积为 27.9 MB](evidence/local-20261228/docker/evidence/03_build.png)
+
+**第二步，推送到本地仓库。** 执行 `docker push`，将镜像发布到虚拟机内的 `127.0.0.1:15152/oj/problem-submission:7f7b8b7`。仓库返回以 `sha256:a5e967cdfbc2` 开头的镜像清单摘要。
+
+![本地 Registry 接收镜像并返回清单摘要](evidence/local-20261228/docker/evidence/04_push.png)
+
+**第三步，删除本地镜像再拉取。** 用 `docker image rm` 删除本地镜像，保留仓库副本。随后用 `docker pull` 取回同一标签。推送和拉取时的清单摘要一致，图末的 `Built ID` 与 `Pulled ID` 也完全相同，证明取回了本轮构建的镜像。
+
+![删除本地镜像后重新拉取，构建与回读的镜像 ID 一致](evidence/local-20261228/docker/evidence/05_pull.png)
+
+**第四步，启动并核验进程。** 容器默认用户为 `oj`，容器内程序的 SHA-256 与宿主机编译产物相同。启动 `oj-check` 后，Docker 报告 `Running=true`，容器内 8081 端口处于 `LISTEN` 状态。该容器未连接数据库、Redis 或 RabbitMQ，验证到进程监听为止。检查后已[清理临时容器并关闭虚拟机](evidence/local-20261228/docker/evidence/07_cleanup.png)。
+
+![核对运行用户、程序摘要、容器状态和 8081 监听端口](evidence/local-20261228/docker/evidence/06_run.png)
+
 ## 4. 验证服务与监控
 
 ### 4.1 分别检查四个后端
@@ -142,9 +164,21 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 3. 在 **Connections → Data sources** 添加 Prometheus，服务地址填 `http://prometheus:9090`。Grafana 在容器内发起连接，使用 Compose 服务名。选择 **Save & test** 验证。
 4. 在 **Dashboards** 新建看板，添加以 Prometheus 为数据源的面板，用 `up` 查看抓取状态，用 `sum by (job) (rate(http_requests_total[5m]))` 查看请求速率，保存看板。若已有配套 JSON，也可选 **Import** 并映射至该数据源。
 
+### 4.4 本地业务联调与 AI 服务重启实测
+
+本轮将前端、网关、题库提交、AI 诊断和一个判题实例作为独立进程运行，使用静态服务发现、PostgreSQL 17.12、Redis 8.0.2 和 RabbitMQ 4.0.5。数据库导入脚本对 openGauss 特有语法做了兼容处理。后端环境与复现步骤见[本地联调说明](evidence/local-20261228/perf/README.md)。
+
+| 操作 | 实际观察 | 核验记录 |
+| --- | --- | --- |
+| 提交 A + B 的错误程序 | 网关返回 HTTP 202，前端按编号查询到第 1 次提交的终态为 WA，0/5 通过 | [请求顺序与状态码](evidence/local-20261228/walk/http-status.json) · [判题结果](evidence/local-20261228/walk/02_wa.png) |
+| 打开 AI 调试助手 | Mock 模式下，服务实际读取提交上下文并调用沙箱试跑。输入 `1 2`，期望 `3`，程序输出 `-1` | [诊断工具与结果](evidence/local-20261228/walk/03_diagnose.png) |
+| 修正后再次提交 | 第 2 次提交返回 HTTP 202，最终为 AC，5/5 通过。检查队列时有 1 个消费者，待处理和待确认消息均为 0 | [提交历史](evidence/local-20261228/walk/04_history.png) · [队列状态](evidence/local-20261228/walk/05_queue.png) |
+
+另一次[故障隔离实验](evidence/local-20261228/perf/results/s3.log)中，四个服务启动时健康状态均为 `ok`。单独停止 AI 进程后，诊断返回 HTTP 503，读题仍返回 200，新提交得到 202 并最终判为 AC。重启同版本 AI 进程、等待网关熔断冷却后，未命中缓存的诊断恢复为 HTTP 200，其他三个服务的进程号保持不变。
+
 ## 5. 单独更新 AI 服务
 
-以下为本地演练方法，适用于诊断接口兼容、仅修改 AI 服务内部逻辑的情况。先记录各服务的容器 ID 和镜像 ID。在本地工作副本完成诊断策略修改后，使用临时标签构建，保留原有 `v1.0` 镜像以便恢复。
+第 4.4 节验证了同版本进程独立重启。[S9 换版实验](evidence/local-20261228/s9/README.md)另行验证了本地诊断进程独立换版与回退。以下是尚未实测的跨版本镜像更新与回滚步骤，适用于诊断接口兼容、仅修改 AI 服务内部逻辑的情况。先记录各服务的容器 ID 和镜像 ID。在本地工作副本完成诊断策略修改后，使用临时标签构建，保留原有 `v1.0` 镜像以便恢复。
 
 ```bash
 docker ps --format '{{.Names}} {{.ID}} {{.Image}}'

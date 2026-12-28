@@ -1,0 +1,16 @@
+[local] temporary data: Run-fhlwDwUc
+[local] PostgreSQL 17.12 | problems: 106 | Redis: PONG
+[local] RabbitMQ 4.0.5 | ready
+[local] 8080 {"dependencies":{"opengauss":"ok","redis":"ok"},"service":"gateway-auth","status":"ok"}
+[local] 8081 {"dependencies":{"opengauss":"ok","rabbitmq":"ok","redis":"ok"},"service":"problem-submission","status":"ok"}
+[local] 8082 {"status":"ok","service":"ai-agent","dependencies":{"redis":"ok"}}
+[local] 8083 {"status":"ok","service":"judge-worker","dependencies":{"rabbitmq":"ok"}}
+[local] ready | static discovery | AI mock | 1 worker
+S1 | 50 student accounts authenticated | one submission each
+Acceptance (HTTP 202 + unique IDs): 50 of 50
+HTTP: {'202': 50} | outcomes: {'ACCEPTED': 50}
+Client overlap: 50 | dispatch spread (ms): 11.719475
+Accepted P50 / P99 (ms): 76.987336 / 102.339756
+S1 in this run: NOT_MET | polling accepted IDs...
+Terminal statuses: {'WA': 50} | poll errors: 0
+Observed batch duration, including polling (ms): 20579.728824

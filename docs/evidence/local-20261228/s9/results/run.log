@@ -1,0 +1,38 @@
+[local] temporary data: Run-2aia5SkQ
+[local] PostgreSQL 17.12 | problems: 106 | Redis: PONG
+[local] RabbitMQ 4.0.5 | ready
+[local] 8080 {"dependencies":{"opengauss":"ok","redis":"ok"},"service":"gateway-auth","status":"ok"}
+[local] 8081 {"dependencies":{"opengauss":"ok","rabbitmq":"ok","redis":"ok"},"service":"problem-submission","status":"ok"}
+[local] 8082 {"status":"ok","service":"ai-agent","dependencies":{"redis":"ok"}}
+[local] 8083 {"status":"ok","service":"judge-worker","dependencies":{"rabbitmq":"ok"}}
+[local] ready | static discovery | AI mock | 1 worker
+
+S9 A | 2026-12-28T11:42:44.450111+00:00
+PIDs GATEWAY=147 PROBLEM=146 WORKER=148 AI=149
+app/narrative.py SHA-256 29fb7247d09e1377a7987e024fed95e3e453825fb3d067316dc20799c3f26f2a
+POST A+B -> HTTP 202, id=1, 9.710 ms; verdict=WA (0/5)
+POST diagnose -> HTTP 200, code=0, mock=True, cached=False, degraded=False, 120.161 ms
+Output: 【AI 诊断结论（Mock 模式：不调用外部大模型，但仍会真实调用判题沙箱）】
+Tools: get_submission_context=ok run_dry_judge=ok
+POST A+B -> HTTP 202, id=2, 6.218 ms; verdict=AC (5/5)
+Stopped local ai-agent PID 149
+
+S9 B | 2026-12-28T11:42:45.312885+00:00
+PIDs GATEWAY=147 PROBLEM=146 WORKER=148 AI=212
+app/narrative.py SHA-256 4eff20ec6f2662134f9e5a7f22200594e9fdc2ce84fb4016dd55bf76c5c86bb5
+POST diagnose -> HTTP 200, code=0, mock=True, cached=False, degraded=False, 114.079 ms
+Output: 【S9 演练版本 B】【AI 诊断结论（Mock 模式：不调用外部大模型，但仍会真实调用判题沙箱）】
+Tools: get_submission_context=ok run_dry_judge=ok
+POST A+B -> HTTP 202, id=3, 4.591 ms; verdict=AC (5/5)
+Stopped local ai-agent PID 212
+
+S9 A2 | 2026-12-28T11:42:46.917056+00:00
+PIDs GATEWAY=147 PROBLEM=146 WORKER=148 AI=222
+app/narrative.py SHA-256 29fb7247d09e1377a7987e024fed95e3e453825fb3d067316dc20799c3f26f2a
+POST diagnose -> HTTP 200, code=0, mock=True, cached=False, degraded=False, 106.837 ms
+Output: 【AI 诊断结论（Mock 模式：不调用外部大模型，但仍会真实调用判题沙箱）】
+Tools: get_submission_context=ok run_dry_judge=ok
+POST A+B -> HTTP 202, id=4, 9.357 ms; verdict=AC (5/5)
+PASS: A -> B -> A. Only app/narrative.py changed in the AI copy.
+PASS: same response schema, three cache misses, three fresh 5/5 AC submissions.
+PASS: gateway, problem, worker PIDs and process start ticks unchanged.

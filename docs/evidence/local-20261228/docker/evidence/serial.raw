@@ -1,0 +1,167 @@
+[1;32m--- 00   Host build   |   OJ 7f7b8b7   |   Linux / amd64 ---[0m
+
+[1;36m$ cd ../repo/services/problem-submission[0m
+
+[1;36m$ go version[0m
+go version go1.22.12 linux/amd64
+
+[1;36m$ CGO_ENABLED=0 go build -buildvcs=false -mod=readonly -trimpath -tags=nomsgpack \
+   -ldflags="-s -w" -o ../../../engine/problem-submission ./cmd/server[0m
+
+[1;36m$ sha256sum ../../../engine/problem-submission[0m
+1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  ../../../engine/problem-submission
+
+[1;36m$ bash run.sh[0m
+=== OJ | isolated Linux guest | offline build ===
+Mon Dec 28 11:31:15 UTC 2026
+Linux 6.12.117+deb13-cloud-amd64 x86_64 GNU/Linux
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue qlen 1000
+    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+    inet 127.0.0.1/8 scope host lo
+
+[1;32m--- 01   Guest environment ---[0m
+
+[1;36m$ docker version --format '{{.Client.Version}} / {{.Server.Version}}'[0m
+26.1.4 / 26.1.4
+
+[1;36m$ docker-registry --version[0m
+docker-registry github.com/docker/distribution 2.8.3+ds1
+
+[1;36m$ ls -lh[0m
+total 27M    
+-rw-r--r--    1 root     root         348 Dec 28 11:31 Dockerfile.offline
+-rw-r--r--    1 root     root        7.3M Dec 28 11:31 alpine-rootfs.tar
+-rwxr-xr-x    1 root     root       19.5M Dec 28 11:31 problem-submission
+
+[1;36m$ sha256sum problem-submission[0m
+1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  problem-submission
+
+[1;32m--- 02   Runtime image definition ---[0m
+
+[1;36m$ cat Dockerfile.offline[0m
+FROM scratch
+ADD alpine-rootfs.tar /
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+RUN addgroup -S oj && adduser -S -G oj oj \
+    && mkdir -p /tmp/nacos/log /tmp/nacos/cache \
+    && chown -R oj:oj /tmp/nacos
+COPY problem-submission /usr/local/bin/problem-submission
+USER oj
+EXPOSE 8081
+ENTRYPOINT ["problem-submission"]
+
+[1;32m--- 03   Build and tag ---[0m
+
+[1;36m$ docker build --network=none --pull=false -f Dockerfile.offline -t 127.0.0.1:15152/oj/problem-submission:7f7b8b7 .[0m
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
+            environment-variable.
+
+Sending build context to Docker daemon  557.1kBSending build context to Docker daemon  2.228MBSending build context to Docker daemon  4.456MBSending build context to Docker daemon  6.685MBSending build context to Docker daemon  8.913MBSending build context to Docker daemon  10.58MBSending build context to Docker daemon  12.81MBSending build context to Docker daemon  15.04MBSending build context to Docker daemon  16.71MBSending build context to Docker daemon  18.94MBSending build context to Docker daemon  20.61MBSending build context to Docker daemon  22.28MBSending build context to Docker daemon  23.95MBSending build context to Docker daemon  26.18MBSending build context to Docker daemon  28.18MB
+Step 1/8 : FROM scratch
+ ---> 
+Step 2/8 : ADD alpine-rootfs.tar /
+ ---> 40c5088b042f
+Step 3/8 : ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ ---> Running in e40e3ad88565
+ ---> Removed intermediate container e40e3ad88565
+ ---> 9664fac68f2c
+Step 4/8 : RUN addgroup -S oj && adduser -S -G oj oj     && mkdir -p /tmp/nacos/log /tmp/nacos/cache     && chown -R oj:oj /tmp/nacos
+ ---> Running in 0e44abe92c61
+ ---> Removed intermediate container 0e44abe92c61
+ ---> 87263228c486
+Step 5/8 : COPY problem-submission /usr/local/bin/problem-submission
+ ---> 4c9da88e08fb
+Step 6/8 : USER oj
+ ---> Running in 254c88da4c13
+ ---> Removed intermediate container 254c88da4c13
+ ---> b1ba3cd7b5c6
+Step 7/8 : EXPOSE 8081
+ ---> Running in 22ea0a59cc7f
+ ---> Removed intermediate container 22ea0a59cc7f
+ ---> a719edeaf05f
+Step 8/8 : ENTRYPOINT ["problem-submission"]
+ ---> Running in 7bdf3345e0e1
+ ---> Removed intermediate container 7bdf3345e0e1
+ ---> 480aefd37083
+Successfully built 480aefd37083
+Successfully tagged 127.0.0.1:15152/oj/problem-submission:7f7b8b7
+
+[1;36m$ docker image ls[0m
+REPOSITORY                              TAG       IMAGE ID       CREATED        SIZE
+127.0.0.1:15152/oj/problem-submission   7f7b8b7   480aefd37083   1 second ago   27.9MB
+
+[1;32m--- 04   Publish to the local registry ---[0m
+
+[1;36m$ docker push 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+The push refers to repository [127.0.0.1:15152/oj/problem-submission]
+
+[1A[2Ka163506c84f3: Preparing [1B
+[1A[2Kd9b963d50f14: Preparing [1B
+[1A[2K0b44b2151d78: Preparing [1B[2A[2Kd9b963d50f14: Pushing     512B/4.678kB[2B[2A[2Kd9b963d50f14: Pushing  8.192kB[2B[2A[2Kd9b963d50f14: Pushing  13.82kB[2B[1A[2K0b44b2151d78: Pushing  101.4kB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  199.7kB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  231.4kB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  396.3kB/7.393MB[1B[2A[2Kd9b963d50f14: Pushed [2B[3A[2Ka163506c84f3: Pushing  460.8kB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  592.9kB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  690.2kB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  789.5kB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  919.6kB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  966.7kB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  1.229MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  1.149MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  1.378MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  1.506MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  1.702MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  1.608MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  1.993MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  1.837MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  2.178MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  2.066MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  2.375MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  2.525MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing   2.67MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  2.755MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  2.866MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  2.984MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  3.063MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  3.213MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  3.259MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  3.456MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  3.443MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  3.653MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  3.672MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  3.901MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  4.439MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  4.636MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  4.131MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing   4.36MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  4.931MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  5.127MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  4.819MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  5.324MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  5.048MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing   5.52MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  5.717MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  5.914MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  5.278MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing   6.11MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  5.507MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  6.307MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  5.736MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  6.591MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  5.966MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing   6.69MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  6.425MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  6.886MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  6.654MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  7.048MB/7.393MB[1B[3A[2Ka163506c84f3: Pushing  7.113MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  7.206MB/7.393MB[1B[1A[2K0b44b2151d78: Pushing  7.451MB[1B[3A[2Ka163506c84f3: Pushing  7.571MB/20.49MB[3B[1A[2K0b44b2151d78: Pushing  7.617MB[1B[1A[2K0b44b2151d78: Pushing  7.688MB[1B[3A[2Ka163506c84f3: Pushing  7.801MB/20.49MB[3B[1A[2K0b44b2151d78: Pushed [1B[3A[2Ka163506c84f3: Pushing   8.03MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  8.489MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  8.948MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  9.406MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  9.865MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  10.32MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  10.78MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  11.24MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing   11.7MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  12.16MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  12.39MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  12.85MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  13.31MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  13.54MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  13.99MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  14.91MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  15.37MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  15.83MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  16.29MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  16.75MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  17.21MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  17.43MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  17.66MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  18.12MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  18.58MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  19.04MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing   19.5MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  19.96MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing  20.19MB/20.49MB[3B[3A[2Ka163506c84f3: Pushing   20.5MB[3B[3A[2Ka163506c84f3: Pushed [3B7f7b8b7: digest: sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e size: 947
+
+[1;32m--- 05   Remove this local tag and pull from the registry ---[0m
+
+[1;36m$ docker image rm 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+Untagged: 127.0.0.1:15152/oj/problem-submission:7f7b8b7
+Untagged: 127.0.0.1:15152/oj/problem-submission@sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e
+Deleted: sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
+Deleted: sha256:a719edeaf05fee4ba7910509d6c77fb4c5668f36fa66d75b9b7414e9ea89cb06
+Deleted: sha256:b1ba3cd7b5c6fa22d428a36bfb513b9b06f056e478ab124af4ba328bb317a295
+Deleted: sha256:4c9da88e08fb268b56d73120b8ada151e312b9ce0a63ddd4556fa47e22fe6068
+Deleted: sha256:7e8759852960745dce69120731eee55bde7fba40068b9c261c2aec30034ea23a
+Deleted: sha256:87263228c4867566462fe95a19b9277abc8d87b7c9aec1e83f00e5179d81130b
+Deleted: sha256:d4405b3aa8f61364bb8315d30e783b3df07551be8731b9b1d452d2c92e966b05
+Deleted: sha256:9664fac68f2c7a3447b1c6039364dfeca70c9bcd2dbef0f10bdf39c43f542b87
+Deleted: sha256:40c5088b042fd9634e52cf91cd7bb0c73d4f16cfbb95a1536e391cb313360199
+Deleted: sha256:0b44b2151d78267ab6f2c76208c3be18688f49b2b0afd6852a9533f2cce121c5
+
+[1;36m$ docker pull 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+7f7b8b7: Pulling from oj/problem-submission
+
+[1A[2K17a39c0ba978: Pulling fs layer [1B
+[1A[2K824942f2daf2: Pulling fs layer [1B
+[1A[2K3f5fd6310352: Pulling fs layer [1B[3A[2K17a39c0ba978: Downloading  36.45kB/3.42MB[3B[2A[2K824942f2daf2: Downloading   1.31kB/1.31kB[2B[2A[2K824942f2daf2: Verifying Checksum [2B[2A[2K824942f2daf2: Download complete [2B[3A[2K17a39c0ba978: Downloading  819.2kB/3.42MB[3B[1A[2K3f5fd6310352: Downloading   98.3kB/7.378MB[1B[1A[2K3f5fd6310352: Downloading  1.336MB/7.378MB[1B[3A[2K17a39c0ba978: Downloading  2.523MB/3.42MB[3B[3A[2K17a39c0ba978: Downloading   3.42MB/3.42MB[3B[3A[2K17a39c0ba978: Verifying Checksum [3B[3A[2K17a39c0ba978: Download complete [3B[1A[2K3f5fd6310352: Downloading  2.371MB/7.378MB[1B[3A[2K17a39c0ba978: Extracting  65.54kB/3.42MB[3B[1A[2K3f5fd6310352: Downloading  3.717MB/7.378MB[1B[3A[2K17a39c0ba978: Extracting  393.2kB/3.42MB[3B[1A[2K3f5fd6310352: Downloading  5.295MB/7.378MB[1B[1A[2K3f5fd6310352: Downloading  7.065MB/7.378MB[1B[1A[2K3f5fd6310352: Verifying Checksum [1B[1A[2K3f5fd6310352: Download complete [1B[3A[2K17a39c0ba978: Extracting  589.8kB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  786.4kB/3.42MB[3B[3A[2K17a39c0ba978: Extracting   1.18MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  1.507MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  1.966MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  2.294MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  2.687MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  2.884MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting   3.08MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  3.277MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  3.342MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting  3.408MB/3.42MB[3B[3A[2K17a39c0ba978: Extracting   3.42MB/3.42MB[3B[3A[2K17a39c0ba978: Pull complete [3B[2A[2K824942f2daf2: Extracting   1.31kB/1.31kB[2B[2A[2K824942f2daf2: Extracting   1.31kB/1.31kB[2B[2A[2K824942f2daf2: Pull complete [2B[1A[2K3f5fd6310352: Extracting   98.3kB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  393.2kB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  786.4kB/7.378MB[1B[1A[2K3f5fd6310352: Extracting   1.18MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  1.573MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  1.868MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  2.163MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  2.458MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  2.654MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  2.949MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  3.244MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  3.637MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting   4.03MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  4.325MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  4.719MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  4.915MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  5.112MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  5.308MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  5.702MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  6.095MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  6.488MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  6.783MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting   6.98MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  7.274MB/7.378MB[1B[1A[2K3f5fd6310352: Extracting  7.378MB/7.378MB[1B[1A[2K3f5fd6310352: Pull complete [1BDigest: sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e
+Status: Downloaded newer image for 127.0.0.1:15152/oj/problem-submission:7f7b8b7
+127.0.0.1:15152/oj/problem-submission:7f7b8b7
+
+[1;36m$ docker image inspect -f '{{.RepoDigests}}' 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+[127.0.0.1:15152/oj/problem-submission@sha256:a5e967cdfbc23c199d68640e7d44b1ffab374dba634f12c78c03e943e6258d4e]
+Built ID   sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
+Pulled ID  sha256:480aefd37083b1a369f58185fcf1b68abe246d1970dafe021e76bc9e43418aa2
+
+[1;32m--- 06   Verify the runtime user and binary ---[0m
+
+[1;36m$ docker run --rm --network=none --entrypoint id 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+uid=100(oj) gid=101(oj) groups=101(oj)
+
+[1;36m$ docker run --rm --network=none --entrypoint sha256sum 127.0.0.1:15152/oj/problem-submission:7f7b8b7 /usr/local/bin/problem-submission[0m
+1515aa7f7130c088043cee8df801790d1ef6de60f1658776531258f5a753bb92  /usr/local/bin/problem-submission
+
+[1;32m--- 07   Start a container without external dependencies ---[0m
+
+[1;36m$ docker run -d --name oj-check --network=none --env-file /run/oj.env 127.0.0.1:15152/oj/problem-submission:7f7b8b7[0m
+773e5d4f872309db4f65269b084dd6486ffdf8a5115361da7bdaece4a36c4c88
+
+[1;36m$ docker ps --format '{{.Names}} {{.Status}} {{.Image}}'[0m
+oj-check Up 3 seconds 127.0.0.1:15152/oj/problem-submission:7f7b8b7
+
+[1;36m$ docker exec oj-check netstat -lnt[0m
+Active Internet connections (only servers)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       
+tcp        0      0 :::8081                 :::*                    LISTEN      
+
+[1;36m$ docker inspect -f '{{.State.Running}}' oj-check[0m
+true
+The process listens on port 8081. Database, cache and MQ are not attached.
+
+[1;32m--- 08   Clean up the temporary container ---[0m
+
+[1;36m$ docker rm -f oj-check[0m
+oj-check
+
+[1;36m$ docker ps --format '{{.Names}} {{.Status}}'[0m
+Scope: image build, loopback registry, pull, non-root execution and socket.
+This isolated run does not check end-to-end business availability.
+=== END OF OJ EXPERIMENT: PASS ===
+[  105.051249] reboot: Power down

@@ -1,0 +1,37 @@
+{
+  "start_utc": "2026-12-28T11:30:14.123889+00:00",
+  "gateway": "127.0.0.1:8080",
+  "distinct_users": 50,
+  "task": {
+    "problem_id": 5,
+    "language": "python",
+    "code": "import time\ntime.sleep(0.3)\nprint(\"wrong\")\n"
+  },
+  "clock": "perf_counter_ns",
+  "connection": "preconnected, no HTTP warmup on submission sockets",
+  "percentile": "nearest rank",
+  "poll_target_interval_s": 1,
+  "poll_threads": 4,
+  "poll_window_s": 60,
+  "attempts": 50,
+  "client_peak_overlap": 50,
+  "dispatch_spread_ms": 7.863098,
+  "http": {
+    "202": 50
+  },
+  "outcomes": {
+    "ACCEPTED": 50
+  },
+  "accepted": 50,
+  "rejected_or_error": 0,
+  "error_pct": 0.0,
+  "accepted_p50_ms": 93.643285,
+  "accepted_p99_ms": 141.697268,
+  "s1_observed": "NOT_MET",
+  "final_status": {
+    "WA": 50
+  },
+  "poll_errors": 0,
+  "observed_terminal": 50,
+  "batch_observed_ms": 21993.959727
+}

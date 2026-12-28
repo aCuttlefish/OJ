@@ -1,0 +1,178 @@
+go version go1.22.12 linux/amd64
+[gateway-auth] go test -mod=readonly -count=1 -v ./...
+?   	oj-microservices/gateway-auth/cmd/server	[no test files]
+?   	oj-microservices/gateway-auth/internal/auth	[no test files]
+?   	oj-microservices/gateway-auth/internal/config	[no test files]
+?   	oj-microservices/gateway-auth/internal/discovery	[no test files]
+?   	oj-microservices/gateway-auth/internal/handler	[no test files]
+?   	oj-microservices/gateway-auth/internal/proxy	[no test files]
+?   	oj-microservices/gateway-auth/internal/repo	[no test files]
+?   	oj-microservices/gateway-auth/internal/response	[no test files]
+=== RUN   TestSlidingWindowPreventsBoundaryBurst
+--- PASS: TestSlidingWindowPreventsBoundaryBurst (0.00s)
+PASS
+ok  	oj-microservices/gateway-auth/internal/middleware	0.037s
+=== RUN   TestNormalizeNamespace
+--- PASS: TestNormalizeNamespace (0.00s)
+=== RUN   TestAuthRegisterLoginMe
+--- PASS: TestAuthRegisterLoginMe (0.66s)
+=== RUN   TestSecurityHeaderSanitizationInternalBlockAndMethodAllowlist
+--- PASS: TestSecurityHeaderSanitizationInternalBlockAndMethodAllowlist (0.12s)
+=== RUN   TestRateLimiter
+--- PASS: TestRateLimiter (0.20s)
+=== RUN   TestCircuitBreaker4xxIgnoredAnd5xxTrips
+--- PASS: TestCircuitBreaker4xxIgnoredAnd5xxTrips (0.21s)
+=== RUN   TestCircuitBreakerTransportFailureReturns50301
+--- PASS: TestCircuitBreakerTransportFailureReturns50301 (0.24s)
+=== RUN   TestSSEProxyStripsAcceptEncodingAndInjectsHeaders
+--- PASS: TestSSEProxyStripsAcceptEncodingAndInjectsHeaders (0.13s)
+=== RUN   TestHealthAndMetrics
+--- PASS: TestHealthAndMetrics (0.08s)
+=== RUN   TestAdminProblemRoutesRequireJWTAndInjectIdentity
+--- PASS: TestAdminProblemRoutesRequireJWTAndInjectIdentity (0.10s)
+=== RUN   TestAIModelsRouteRequiresJWTAndProxiesToAIAgent
+--- PASS: TestAIModelsRouteRequiresJWTAndProxiesToAIAgent (0.08s)
+PASS
+ok  	oj-microservices/gateway-auth/internal/router	1.855s
+[problem-submission] go test -mod=readonly -count=1 -v ./...
+?   	oj-microservices/problem-submission/cmd/server	[no test files]
+=== RUN   TestProblemVisibility
+--- PASS: TestProblemVisibility (0.01s)
+=== RUN   TestListProblemsPaginationAndSearch
+--- PASS: TestListProblemsPaginationAndSearch (0.00s)
+=== RUN   TestUserAuthenticationPrecedesValidation
+--- PASS: TestUserAuthenticationPrecedesValidation (0.00s)
+=== RUN   TestCreateProblem
+--- PASS: TestCreateProblem (0.00s)
+=== RUN   TestAdminProblemAndUpdateProblem
+--- PASS: TestAdminProblemAndUpdateProblem (0.00s)
+=== RUN   TestSubmit
+--- PASS: TestSubmit (0.00s)
+=== RUN   TestHistory
+--- PASS: TestHistory (0.00s)
+=== RUN   TestSubmissionOwnerOrAdmin
+--- PASS: TestSubmissionOwnerOrAdmin (0.00s)
+=== RUN   TestInternalRoutes
+--- PASS: TestInternalRoutes (0.00s)
+=== RUN   TestPartialResults
+--- PASS: TestPartialResults (0.02s)
+=== RUN   TestHealthAndMetrics
+--- PASS: TestHealthAndMetrics (0.00s)
+PASS
+ok  	oj-microservices/problem-submission/internal/api	0.131s
+?   	oj-microservices/problem-submission/internal/model	[no test files]
+=== RUN   TestDefaultsIgnoreHostPortMapping
+--- PASS: TestDefaultsIgnoreHostPortMapping (0.00s)
+=== RUN   TestLoadOverridesAndEscapedCredentials
+--- PASS: TestLoadOverridesAndEscapedCredentials (0.00s)
+=== RUN   TestInvalidSettings
+=== RUN   TestInvalidSettings/INTERNAL_API_TOKEN
+=== RUN   TestInvalidSettings/REDIS_PORT
+=== RUN   TestInvalidSettings/REDIS_DB
+=== RUN   TestInvalidSettings/RABBITMQ_PORT
+=== RUN   TestInvalidSettings/JUDGE_MAX_CODE_BYTES
+=== RUN   TestInvalidSettings/CACHE_ENABLED
+=== RUN   TestInvalidSettings/OPENGAUSS_PASSWORD
+=== RUN   TestInvalidSettings/SERVICE_PORT
+=== RUN   TestInvalidSettings/DISCOVERY_MODE
+=== RUN   TestInvalidSettings/RABBITMQ_PASSWORD
+--- PASS: TestInvalidSettings (0.00s)
+    --- PASS: TestInvalidSettings/INTERNAL_API_TOKEN (0.00s)
+    --- PASS: TestInvalidSettings/REDIS_PORT (0.00s)
+    --- PASS: TestInvalidSettings/REDIS_DB (0.00s)
+    --- PASS: TestInvalidSettings/RABBITMQ_PORT (0.00s)
+    --- PASS: TestInvalidSettings/JUDGE_MAX_CODE_BYTES (0.00s)
+    --- PASS: TestInvalidSettings/CACHE_ENABLED (0.00s)
+    --- PASS: TestInvalidSettings/OPENGAUSS_PASSWORD (0.00s)
+    --- PASS: TestInvalidSettings/SERVICE_PORT (0.00s)
+    --- PASS: TestInvalidSettings/DISCOVERY_MODE (0.00s)
+    --- PASS: TestInvalidSettings/RABBITMQ_PASSWORD (0.00s)
+PASS
+ok  	oj-microservices/problem-submission/internal/config	0.021s
+=== RUN   TestRegistrationRetriesAndDeregistersSameInstance
+2026/12/28 19:25:02 Nacos registration failed (ok=false, err=Nacos is starting), retrying in 0s
+2026/12/28 19:25:02 Nacos registration failed (ok=false, err=Nacos is starting), retrying in 0s
+2026/12/28 19:25:02 Nacos registration failed (ok=false, err=<nil>), retrying in 0s
+2026/12/28 19:25:02 Nacos registered problem-submission at 10.0.0.12:8081
+--- PASS: TestRegistrationRetriesAndDeregistersSameInstance (0.00s)
+=== RUN   TestCloseWithoutDeregister
+=== RUN   TestCloseWithoutDeregister/disabled
+2026/12/28 19:25:02 Nacos registered problem-submission at 10.0.0.12:9081
+=== RUN   TestCloseWithoutDeregister/canceled_during_retry
+2026/12/28 19:25:02 Nacos registration failed (ok=false, err=<nil>), retrying in 1h0m0s
+--- PASS: TestCloseWithoutDeregister (0.00s)
+    --- PASS: TestCloseWithoutDeregister/disabled (0.00s)
+    --- PASS: TestCloseWithoutDeregister/canceled_during_retry (0.00s)
+PASS
+ok  	oj-microservices/problem-submission/internal/discovery	0.010s
+=== RUN   TestConfirm
+=== RUN   TestConfirm/routed
+=== RUN   TestConfirm/returned_before_acknowledgement
+=== RUN   TestConfirm/negative_acknowledgement
+--- PASS: TestConfirm (0.00s)
+    --- PASS: TestConfirm/routed (0.00s)
+    --- PASS: TestConfirm/returned_before_acknowledgement (0.00s)
+    --- PASS: TestConfirm/negative_acknowledgement (0.00s)
+=== RUN   TestUnavailablePublisher
+--- PASS: TestUnavailablePublisher (0.01s)
+PASS
+ok  	oj-microservices/problem-submission/internal/mq	0.018s
+=== RUN   TestPublicQueriesOnlyReadPublicFields
+--- PASS: TestPublicQueriesOnlyReadPublicFields (0.00s)
+=== RUN   TestListProblemsFiltersSearchAndEscapesWildcards
+--- PASS: TestListProblemsFiltersSearchAndEscapesWildcards (0.00s)
+=== RUN   TestCreateProblemSeparatesSamplesAndTests
+--- PASS: TestCreateProblemSeparatesSamplesAndTests (0.00s)
+=== RUN   TestInsertSubmissionUsesProblemLimitsAndDatabaseTimestamp
+--- PASS: TestInsertSubmissionUsesProblemLimitsAndDatabaseTimestamp (0.00s)
+=== RUN   TestHistoryScopesPaginationAndReturnsEmptyArrayPastLastPage
+--- PASS: TestHistoryScopesPaginationAndReturnsEmptyArrayPastLastPage (0.00s)
+=== RUN   TestEmptyFailedCaseIsJSONNull
+--- PASS: TestEmptyFailedCaseIsJSONNull (0.00s)
+=== RUN   TestDetailIncludesProblemAndFailedCase
+--- PASS: TestDetailIncludesProblemAndFailedCase (0.00s)
+=== RUN   TestJudgingOnlyUpdatesStatusAndTimestamp
+--- PASS: TestJudgingOnlyUpdatesStatusAndTimestamp (0.00s)
+=== RUN   TestTerminalWritesPreserveOmittedTotalAndIgnoreDuplicates
+--- PASS: TestTerminalWritesPreserveOmittedTotalAndIgnoreDuplicates (0.00s)
+=== RUN   TestPublishFailureCanOnlyChangePending
+--- PASS: TestPublishFailureCanOnlyChangePending (0.00s)
+=== RUN   TestAdminProblemAndUpdateProblem
+--- PASS: TestAdminProblemAndUpdateProblem (0.00s)
+=== RUN   TestExpireStaleMarksTimedOutSubmissionsSE
+--- PASS: TestExpireStaleMarksTimedOutSubmissionsSE (0.00s)
+PASS
+ok  	oj-microservices/problem-submission/internal/repo	0.005s
+=== RUN   TestReadCacheHitsAndExpiry
+--- PASS: TestReadCacheHitsAndExpiry (0.00s)
+=== RUN   TestCacheDisabledBypassesBothReadsAndWrites
+--- PASS: TestCacheDisabledBypassesBothReadsAndWrites (0.00s)
+=== RUN   TestOnlyTerminalSubmissionsAreCached
+--- PASS: TestOnlyTerminalSubmissionsAreCached (0.00s)
+=== RUN   TestSuccessfulWritesInvalidateAffectedKeys
+--- PASS: TestSuccessfulWritesInvalidateAffectedKeys (0.00s)
+=== RUN   TestNotFoundIsCachedToPreventPenetration
+--- PASS: TestNotFoundIsCachedToPreventPenetration (0.00s)
+=== RUN   TestConcurrentMissesCoalesceViaSingleflight
+--- PASS: TestConcurrentMissesCoalesceViaSingleflight (0.03s)
+=== RUN   TestCreateProblemInvalidatesAllCachedPagesAndDifficulties
+--- PASS: TestCreateProblemInvalidatesAllCachedPagesAndDifficulties (0.02s)
+=== RUN   TestKeywordSearchBypassesRedisCache
+--- PASS: TestKeywordSearchBypassesRedisCache (0.00s)
+=== RUN   TestUpdateProblemInvalidatesDetailAndListVersion
+--- PASS: TestUpdateProblemInvalidatesDetailAndListVersion (0.00s)
+=== RUN   TestExpireStaleClearsAffectedCacheKeys
+--- PASS: TestExpireStaleClearsAffectedCacheKeys (0.00s)
+=== RUN   TestRedisDownBypassesReadsButCannotReserveAnIdempotencyKey
+--- PASS: TestRedisDownBypassesReadsButCannotReserveAnIdempotencyKey (0.00s)
+=== RUN   TestIdempotencyIsUserScopedAndExpiresEvenWithCacheDisabled
+--- PASS: TestIdempotencyIsUserScopedAndExpiresEvenWithCacheDisabled (0.00s)
+=== RUN   TestInsertFailureReleasesReservationEvenAfterClientCancellation
+--- PASS: TestInsertFailureReleasesReservationEvenAfterClientCancellation (0.00s)
+=== RUN   TestLateInsertFailureDoesNotUnlockAnotherRequest
+--- PASS: TestLateInsertFailureDoesNotUnlockAnotherRequest (0.00s)
+=== RUN   TestPublishFailureMarksCommittedSubmissionAndKeepsReservation
+2026/12/28 19:25:05 ERROR judge delivery failed submission_id=1 error="broker unavailable"
+--- PASS: TestPublishFailureMarksCommittedSubmissionAndKeepsReservation (0.00s)
+PASS
+ok  	oj-microservices/problem-submission/internal/service	0.064s

@@ -95,6 +95,10 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 
 记录测试结果时附上 `git rev-parse --short HEAD`、环境与命令。Python 的参数化用例会展开，Go 子测试会单独输出，报告应分服务列出实际通过、跳过和失败情况。前端构建单独记录。
 
+## 本地实验复核
+
+[12 月 28 日实验记录](docs/evidence/local-20261228/README.md)收录了源码核对、题库镜像发布与回读、业务联调及故障注入结果。三轮各 50 次并发提交全部受理，只有第二轮受理 P99 低于 100 ms。[AI 服务换版实验](docs/evidence/local-20261228/s9/README.md)核对了原版、演练版及恢复原版时的诊断输出和服务进程。验证范围为本地进程，华为云部署材料见文档 08。
+
 ## 文档导航
 
 从[课程汇报 PPT](docs/微服务OJ与AI_Debug_Agent-课程汇报.pptx)了解整体方案。验证设计时可对照需求、架构和评估报告中的 S1–S9。单机部署按 05 操作，华为云双节点部署按 08 操作。

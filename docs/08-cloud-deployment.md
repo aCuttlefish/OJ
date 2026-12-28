@@ -151,6 +151,8 @@ docker compose -f deploy/docker-compose.judge-node.yml --env-file .env images
 
 ![12 月 22 日 SWR 仓库中各镜像的版本数](images/cloud-20261222/swr_images.png)
 
+12 月 28 日另用题库服务完成了[离线构建、推送、删除本地镜像、重新拉取及启动验证](evidence/local-20261228/docker/README.md)。该实验使用虚拟机内的临时仓库，未向 SWR 发布镜像，也未更换云端容器。
+
 ### 4.4 方式 C　离线传输
 
 ECS-2 无公网出口且无法访问镜像仓库时，在与 ECS-2 处理器架构相同且有网络的构建主机上准备两个镜像。以下使用默认本地名称和标签。
@@ -229,7 +231,7 @@ Prometheus 的四项任务在图中均为 `UP`。云端的 `judge-worker-cloud` 
 
 ![Prometheus 的四个服务采集目标可达](images/cloud-20261228/prometheus_targets.png)
 
-最后从前端提交一份程序，核对提交编号与最终状态。对错误提交发起诊断，查看工具事件、沙箱输出或降级提示。这样可以同时检查异步判题与同步诊断是否按预期工作。
+最后从前端提交一份程序，核对提交编号与最终状态。对错误提交发起诊断，查看工具事件、沙箱输出或降级提示。操作顺序可参考 [05 第 4.4 节的本地联调记录](05-deployment-guide.md)。该记录使用单机进程和 PostgreSQL，云端双节点与 openGauss 环境需独立验收。
 
 ## 6. 管理与排错
 

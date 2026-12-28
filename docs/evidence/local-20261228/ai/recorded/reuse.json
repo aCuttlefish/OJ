@@ -1,0 +1,23 @@
+{
+  "same": {
+    "requests": 10,
+    "context_reads": 10,
+    "model_calls": 1,
+    "cached_flag": 9,
+    "cache_entries": 1
+  },
+  "denied": {
+    "http": 403,
+    "code": 40301,
+    "extra_cache_hits": 0,
+    "extra_model_calls": 0,
+    "extra_judge_calls": 0,
+    "sse": false
+  },
+  "changed": {
+    "http": 200,
+    "code": 0,
+    "cached": false,
+    "extra_model_calls": 1
+  }
+}

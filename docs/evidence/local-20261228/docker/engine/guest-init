@@ -1,0 +1,43 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root GOMAXPROCS=2 TERM=dumb DOCKER_BUILDKIT=0
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+echo '=== OJ | isolated Linux guest | offline build ==='
+mkdir -p /dev/pts /dev/shm /sys/fs/cgroup /var/lib/docker
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+mount -t tmpfs tmpfs /run
+mount -t tmpfs -o size=1100m tmpfs /var
+mkdir -p /var/lib/docker /var/run
+mount -o bind /run /var/run
+ln -s /proc/self/fd /dev/fd
+chmod 1777 /tmp
+echo root:x:0:0:root:/root:/bin/sh > /etc/passwd
+echo root:x:0: > /etc/group
+echo '127.0.0.1 localhost oj-demo' > /etc/hosts
+touch /etc/resolv.conf
+hostname oj-demo
+ip link set lo up
+date -u
+uname -srmo
+ip addr show lo | head -3
+docker-registry serve /registry.yml >/registry.log 2>&1 &
+dockerd --storage-driver=vfs --bridge=none --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false --log-level=error > /engine.log 2>&1 &
+for n in $(seq 1 50); do
+  if grep -q 'failed to start daemon' /engine.log; then break; fi
+  if test -S /var/run/docker.sock; then sleep 1; break; fi
+  sleep .3
+done
+if /experiment.sh; then
+  echo '=== END OF OJ EXPERIMENT: PASS ==='
+else
+  echo '=== END OF OJ EXPERIMENT: ERROR ==='
+  tail -20 /engine.log
+  tail -10 /registry.log
+fi
+sync
+poweroff -f

@@ -1,0 +1,10 @@
+FROM scratch
+ADD alpine-rootfs.tar /
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+RUN addgroup -S oj && adduser -S -G oj oj \
+    && mkdir -p /tmp/nacos/log /tmp/nacos/cache \
+    && chown -R oj:oj /tmp/nacos
+COPY problem-submission /usr/local/bin/problem-submission
+USER oj
+EXPOSE 8081
+ENTRYPOINT ["problem-submission"]

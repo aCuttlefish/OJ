@@ -105,6 +105,8 @@
 
 ![提交记录状态流转](images/diagrams/submission_state.png)
 
+[本地 Go 测试记录](evidence/local-20261228/perf/results/go-tests.log)中，网关 11 个、题库与提交服务 45 个顶层测试均通过，子测试不重复计数。另对受理接口做了 3 轮各 50 用户的并发测试，均获得 50 个不同的提交编号，只有第 2 轮受理 P99 低于 100 ms。实验条件和逐轮数据见[评估报告第 5 节](04-evaluation-plan.md)。
+
 ### 2.3 `ai-agent`（Python 3.11 / FastAPI）
 
 #### 2.3.1 模块定位与职责
@@ -213,6 +215,8 @@ class AgentResult:
 
 当有效配置为真实模式而所选提供方缺少模型密钥时，`UnavailableBackend` 直接进入降级路径。模型客户端默认超时 25 秒，诊断可能执行多轮模型请求。提交详情与试跑客户端分别配置 5 秒和 20 秒超时。各项超时不能相加当作固定的诊断时长保证。
 
+[本地故障注入](evidence/local-20261228/ai/README.md)中，模型替身返回 401、429 或保持静默时，流式与非流式接口均返回规则分析，未写入缓存。默认 25 秒客户端超时下，静默样本约 25.01 秒后才收到首个规则文本事件。应将用户等待首条建议的时间与收到 HTTP 响应头的时间分开统计。
+
 #### 2.3.8 缓存设计
 
 - Key：`oj:ai:cache:{sha256(f"{runtime_mode}:{diagnose_mode}:{model}:{problem_id}:{language}:{status}:{code.strip()}:{(user_question or '').strip()}:{fail_sig}:{err_sig}")}`；
@@ -231,7 +235,7 @@ class AgentResult:
 
 #### 2.3.10 测试设计
 
-以下为 `services/ai-agent/tests/` 中的测试设计。通过情况应以对应版本的 `pytest` 运行报告为准。
+下表列出 `services/ai-agent/tests/` 的测试设计。[本地 pytest 记录](evidence/local-20261228/ai/recorded/ai-agent-cases.log)中 61 项全部通过。另在[单进程并发实验](evidence/local-20261228/ai/recorded/reuse.json)中，同一用户的 10 次同键请求均读取提交详情，仅 1 次调用模型替身。缓存已有结果后，其他学生请求仍被拒绝，原用户修改提问则触发新的模型调用。
 
 | 测试文件 | 覆盖点 |
 | :--- | :--- |
@@ -243,6 +247,8 @@ class AgentResult:
 | `test_health_metrics.py` | `/health` 降级语义、必需指标与路由模板标签 |
 | `test_nacos_discovery.py` | 注册/心跳字段、`public` 规范化、重注册、健康过滤与轮询 |
 | `test_dynamic_llm_config.py` | Nacos `ai-agent-llm.json` 轮询热更新、`api_key_env` 解析、异常配置回退与 `GET /api/v1/ai/models` |
+
+在[单服务换版实验](evidence/local-20261228/s9/README.md)中，临时版本仅改动 `app/narrative.py` 中的 Mock 诊断标题，先替换诊断进程，再恢复原版。[演练版响应](evidence/local-20261228/s9/results/B.json)中，`analysis` 出现版本标记，`tool_trace` 记录了读取上下文和沙箱试跑均成功。三阶段的 `mock=true`、`cached=false`、`degraded=false`，响应字段与类型保持一致。该验证针对进程级换版，未改变模型配置或触发镜像发布。
 
 #### 2.3.11 配置项
 
@@ -270,6 +276,8 @@ class AgentResult:
 ### 2.4 `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer）
 
 **正式判题与试跑的区别。** `app/worker/consumer.py` 以 `prefetch_count=1` 和手动确认方式消费正式任务。`processor.py` 先回写 `JUDGING`，请求测试用例并调度沙箱，最后回写结果。`app/main.py` 的 HTTP 试跑入口直接运行一次指定输入。两条路径共享单个副本内的信号量 `Semaphore(JUDGE_CONCURRENCY)`，默认并发度为 1。试跑也可能占用正式任务的执行时间。
+
+[本地判题服务测试](evidence/local-20261228/ai/recorded/judge-worker-cases.log)中 94 项均通过，包含 24 项沙箱测试，记录了 1 条 FastAPI 测试客户端弃用提示。测试直接在 Linux 上运行，覆盖 Python 执行、C++ 编译与运行、输出截断和临时目录清理等，容器总额度需在容器部署中另行核验。
 
 **沙箱设计。** [执行器](../services/judge-worker/app/sandbox/runner.py)为每次评测分配独立的 `/tmp/oj_judge_` 前缀临时目录，在 `finally` 中清理。编译和执行子进程只显式设置 `PATH`、`HOME` 和 `TMPDIR`，其中后两项指向工作目录。运行时可能补充 `LC_CTYPE`。这项措施限制环境变量继承，容器内的进程和网络隔离仍有边界。
 

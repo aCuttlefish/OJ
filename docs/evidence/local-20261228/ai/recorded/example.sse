@@ -1,0 +1,39 @@
+event: token
+data: {"content":"【基础错因分析（规则生成，未使用大模型）】\n- "}
+
+event: token
+data: {"content":"提交 #1001，题目《Count Primes"}
+
+event: token
+data: {"content":"（区间质数统计）》，语言 python，判题状态"}
+
+event: token
+data: {"content":" TLE（超时）。\n- 通过用例 5/6，耗时 "}
+
+event: token
+data: {"content":"1005ms，题目时限 1000ms。\n- 首个"}
+
+event: token
+data: {"content":"失败用例（第 6 个）：输入 `200000\n`"}
+
+event: token
+data: {"content":"，期望 `17984`，实际 ``。\n- 初步判"}
+
+event: token
+data: {"content":"断：常见原因是算法时间复杂度过高、循环边界写错导"}
+
+event: token
+data: {"content":"致多算、或存在死循环 / 未及时退出的读入循环。"}
+
+event: token
+data: {"content":"\n- 说明：云端大模型当前不可用，以上为规则化兜"}
+
+event: token
+data: {"content":"底结论；恢复后重试可获得完整的自动诊断与沙箱验证"}
+
+event: token
+data: {"content":"。"}
+
+event: error
+data: {"code":50302,"message":"LLM服务超时或限流，已返回基础错因分析","degraded":true}
+

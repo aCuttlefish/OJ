@@ -1,0 +1,5 @@
+#!/bin/sh
+/bin/busybox mkdir -p /newroot
+/bin/busybox mount -t tmpfs -o size=830m tmpfs /newroot
+/bin/busybox cp -a /bin /sbin /usr /lib64 /lib /proc /sys /dev /run /tmp /root /var /app /etc /registry.yml /guest-init /experiment.sh /newroot
+exec /bin/busybox switch_root /newroot /guest-init

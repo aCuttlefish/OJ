@@ -1,0 +1,278 @@
+[
+  {
+    "sec": 0.622,
+    "method": "GET",
+    "url": "/src/api/client.js",
+    "http": 200
+  },
+  {
+    "sec": 1.035,
+    "method": "GET",
+    "url": "/api/v1/problems",
+    "http": 200
+  },
+  {
+    "sec": 15.33,
+    "method": "POST",
+    "url": "/api/v1/auth/register",
+    "http": 201
+  },
+  {
+    "sec": 15.426,
+    "method": "POST",
+    "url": "/api/v1/auth/login",
+    "http": 200
+  },
+  {
+    "sec": 15.454,
+    "method": "GET",
+    "url": "/api/v1/submissions",
+    "http": 200
+  },
+  {
+    "sec": 20.523,
+    "method": "GET",
+    "url": "/api/v1/problems",
+    "http": 200
+  },
+  {
+    "sec": 24.575,
+    "method": "GET",
+    "url": "/api/v1/problems/1",
+    "http": 200
+  },
+  {
+    "sec": 24.72,
+    "method": "GET",
+    "url": "/api/v1/submissions",
+    "http": 200
+  },
+  {
+    "sec": 44.672,
+    "method": "POST",
+    "url": "/api/v1/submissions",
+    "http": 202
+  },
+  {
+    "sec": 45.686,
+    "method": "GET",
+    "url": "/api/v1/submissions/1",
+    "http": 200
+  },
+  {
+    "sec": 45.71,
+    "method": "GET",
+    "url": "/api/v1/submissions",
+    "http": 200
+  },
+  {
+    "sec": 51.464,
+    "method": "GET",
+    "url": "/api/v1/submissions/1",
+    "http": 200
+  },
+  {
+    "sec": 58.388,
+    "method": "GET",
+    "url": "/api/v1/ai/models",
+    "http": 200
+  },
+  {
+    "sec": 58.469,
+    "method": "POST",
+    "url": "/api/v1/ai/diagnose",
+    "http": 200
+  },
+  {
+    "sec": 68.953,
+    "method": "POST",
+    "url": "/api/v1/ai/diagnose",
+    "http": 200
+  },
+  {
+    "sec": 75.368,
+    "method": "POST",
+    "url": "/api/v1/ai/diagnose",
+    "http": 200
+  },
+  {
+    "sec": 88.719,
+    "method": "POST",
+    "url": "/api/v1/submissions",
+    "http": 202
+  },
+  {
+    "sec": 89.733,
+    "method": "GET",
+    "url": "/api/v1/submissions/2",
+    "http": 200
+  },
+  {
+    "sec": 89.746,
+    "method": "GET",
+    "url": "/api/v1/submissions",
+    "http": 200
+  },
+  {
+    "sec": 95.331,
+    "method": "GET",
+    "url": "/api/v1/submissions",
+    "http": 200
+  },
+  {
+    "sec": 101.505,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/version",
+    "http": 200
+  },
+  {
+    "sec": 101.575,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/version",
+    "http": 200
+  },
+  {
+    "sec": 101.713,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/whoami",
+    "http": 200
+  },
+  {
+    "sec": 101.716,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/version",
+    "http": 200
+  },
+  {
+    "sec": 101.73,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/vhosts",
+    "http": 200
+  },
+  {
+    "sec": 101.738,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/nodes",
+    "http": 200
+  },
+  {
+    "sec": 101.752,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/overview",
+    "http": 200
+  },
+  {
+    "sec": 101.766,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/nodes",
+    "http": 200
+  },
+  {
+    "sec": 101.776,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/extensions",
+    "http": 200
+  },
+  {
+    "sec": 101.803,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/overview",
+    "http": 200
+  },
+  {
+    "sec": 101.805,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/vhosts",
+    "http": 200
+  },
+  {
+    "sec": 101.817,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/nodes",
+    "http": 200
+  },
+  {
+    "sec": 101.869,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/feature-flags",
+    "http": 200
+  },
+  {
+    "sec": 101.933,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/deprecated-features/used",
+    "http": 200
+  },
+  {
+    "sec": 104.017,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues",
+    "http": 200
+  },
+  {
+    "sec": 104.02,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/vhosts",
+    "http": 200
+  },
+  {
+    "sec": 104.04,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/feature-flags",
+    "http": 200
+  },
+  {
+    "sec": 104.046,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/deprecated-features/used",
+    "http": 200
+  },
+  {
+    "sec": 108.721,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue",
+    "http": 200
+  },
+  {
+    "sec": 108.721,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue/bindings",
+    "http": 200
+  },
+  {
+    "sec": 108.773,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/feature-flags",
+    "http": 200
+  },
+  {
+    "sec": 108.913,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/deprecated-features/used",
+    "http": 200
+  },
+  {
+    "sec": 113.929,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue",
+    "http": 200
+  },
+  {
+    "sec": 113.955,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue/bindings",
+    "http": 200
+  },
+  {
+    "sec": 118.921,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue",
+    "http": 200
+  },
+  {
+    "sec": 118.934,
+    "method": "GET",
+    "url": "http://127.0.0.1:15672/api/queues/%2F/oj.judge.queue/bindings",
+    "http": 200
+  }
+]

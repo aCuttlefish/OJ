@@ -1,0 +1,102 @@
+{
+  "stage": "A2",
+  "checked_utc": "2026-12-28T11:42:48.052349+00:00",
+  "pids": {
+    "GATEWAY": 147,
+    "PROBLEM": 146,
+    "WORKER": 148,
+    "AI": 222
+  },
+  "start_ticks": {
+    "GATEWAY": 1217351,
+    "PROBLEM": 1217351,
+    "WORKER": 1217351,
+    "AI": 1217694
+  },
+  "app_py_sha256": {
+    "app/__init__.py": "3f71b43037bbdc9d536cf54bd1f63946ddb9cd76d0040f6930f9f69d8995ed55",
+    "app/agent.py": "f38ee9ed56c7aad80d097586467aa3cfd3f3d655639b0ed9296b1b23c2e76977",
+    "app/cache.py": "aace4df55f39fbdc6c98d09d66105c75637ab2ec8757f91c8b2ff1cb1383e139",
+    "app/clients.py": "c8c20b591f28484fff6fd70523b79417cca651b5ebcca7a4db7ecd03e221e7bf",
+    "app/config.py": "44fe1bba827545fdaaa94755582e778270e7c9620e9184a46eda49594b45651d",
+    "app/envelope.py": "5edfcac37a5215307593827a026c8db9cc2ed91400bfaf9804b9c32070352b9f",
+    "app/errors.py": "4655315c500b0a96fab39d74150f7bbae20c806831527db68f36e00a84010518",
+    "app/llm.py": "ea8d26746c820d729355aebbf0add83dc53a52257f57f467fc4a7387b856f46c",
+    "app/llm_config.py": "86f7e8dfdb1b5cc6d5827abc0e6093db5773c308ae6a913ff749d776a7a19a17",
+    "app/main.py": "277cfdd691f3599bd9069d2f804e8fde2a849febba0af043b8afba49d2b6512e",
+    "app/nacos.py": "f1ced3fa5a3de671741db94d931c46df31de65f4bebbfa744dcc9d0df3224800",
+    "app/narrative.py": "29fb7247d09e1377a7987e024fed95e3e453825fb3d067316dc20799c3f26f2a",
+    "app/observability.py": "61709c0725ef5a477d3c93fabadda8b63c7c2b0630dbaed62dcdbc74ce70604e",
+    "app/resolver.py": "276b88adc7d82370c7e022ee981bfd465dcdbc59594e8892442152751a13b674",
+    "app/schemas.py": "7e8119fc165511bc70a32ccc25d696c6a6306dfc9149808f70313e11477cf142",
+    "app/service.py": "918e9abc11f18af682551e2749a293a70e01ec428cc0da34c547f3f7987938a4",
+    "app/sse.py": "836cbc2e8e59f9a103e3e52b431af5c8465882a94fa68dc8a5ebc943a48ebcdf",
+    "app/tools.py": "7238919f1f17eb8ff1d21d530c5ace14cf50dcefd1d499c09b1c47a0aa93468e"
+  },
+  "ai_cwd_matches_source": true,
+  "ai_health": {
+    "status": "ok",
+    "service": "ai-agent",
+    "dependencies": {
+      "redis": "ok"
+    }
+  },
+  "diagnostic_request": {
+    "submission_id": 1,
+    "stream": false,
+    "mode": "fix",
+    "user_question": "请解释第一个失败样例。检查批次 3",
+    "history": []
+  },
+  "diagnostic_http": 200,
+  "diagnostic_ms": 106.837482,
+  "diagnostic_response": {
+    "code": 0,
+    "message": "ok",
+    "data": {
+      "analysis": "【AI 诊断结论（Mock 模式：不调用外部大模型，但仍会真实调用判题沙箱）】\n\n一、提交概况\n- 提交 #1｜题目《A + B Problem》｜语言 python｜状态 WA（答案错误）\n- 通过用例 0/5，耗时 18ms，内存 50300KB\n- 题目限制：时间 2000ms，内存 256MB\n\n二、错因定位\n- 首个失败用例（第 1 个）：输入 `1 2\n`，期望 `3\n`，实际 `-1\n`。\n- 判断：常见原因是边界条件（0、负数、极大值）、分支条件写反、输出格式（换行/空格）不符合要求，或数值运算溢出。\n\n三、沙箱验证（run_dry_judge 真实执行）\n- 边界用例来源：首个失败用例（输入 `1 2\n`），用于复现原始错误。\n- 沙箱返回：status=WA，耗时 18ms，内存 51452KB。\n- 沙箱标准输出：`-1`\n- 结论：沙箱复现了与提交一致的判题状态，说明该边界用例可以作为回归验证用例。\n\n四、修复建议\n- 针对 WA（答案错误）：常见原因是边界条件（0、负数、极大值）、分支条件写反、输出格式（换行/空格）不符合要求，或数值运算溢出。\n- 修复后用同一组边界输入重新提交，确认判题状态从失败变为 AC。\n- 当前为 Mock 模式，未生成具体修复代码；设置 LLM_MOCK_MODE=false 并配置真实模型后可获得修复代码。",
+      "suggested_code": "",
+      "tool_trace": [
+        {
+          "tool": "get_submission_context",
+          "status": "ok",
+          "time_ms": 0
+        },
+        {
+          "tool": "run_dry_judge",
+          "status": "ok",
+          "time_ms": 88
+        }
+      ],
+      "cached": false,
+      "mock": true,
+      "degraded": false,
+      "mode": "fix",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0
+      }
+    },
+    "request_id": "2e6939aa-1a72-4069-b5a4-f3dd6ac0fea1"
+  },
+  "problem_http": 200,
+  "baseline_submission": {
+    "submit_http": 202,
+    "id": 1,
+    "verdict": "WA",
+    "passed_cases": 0,
+    "total_cases": 5,
+    "accept_ms": 9.709964,
+    "observed_ms": 213.723284
+  },
+  "correct_submission": {
+    "submit_http": 202,
+    "id": 4,
+    "verdict": "AC",
+    "passed_cases": 5,
+    "total_cases": 5,
+    "accept_ms": 9.356819,
+    "observed_ms": 212.785076
+  }
+}
