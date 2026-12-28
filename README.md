@@ -26,7 +26,7 @@
 | `ai-agent` | Python 3.11 / FastAPI | `8082` | Function Calling Debug Agent、SSE 流式输出、缓存与降级 | [README](services/ai-agent/README.md) |
 | `judge-worker` | Python 3.11 / FastAPI | `8083`（仅内网） | 无状态弹性判题沙箱与 `dry-run` 试运行接口 | [README](services/judge-worker/README.md) |
 | `frontend` | Vue 3 / Vite / Nginx | `80` | 题库浏览、提交与轮询、AI Debug 诊断侧边栏、管理端建题/导入 | [README](frontend/README.md) |
-| 基础设施 | OpenGauss 5.0 / Redis 7 / RabbitMQ 3.13 / Nacos 2.3.2 / Prometheus / Grafana | `5432` / `6379` / `5672,15672` / `8848,9848` / `9090` / `3000`（主机默认映射 3001） | 存储、缓存与限流、异步队列、注册中心与监控告警 | [部署指南](docs/05-Docker容器化部署.md) |
+| 基础设施 | OpenGauss 5.0 / Redis 7 / RabbitMQ 3.13 / Nacos 2.3.2 / Prometheus / Grafana | `5432` / `6379` / `5672,15672` / `8848,9848` / `9090` / `3000`（主机默认映射 3001） | 存储、缓存与限流、异步队列、注册中心与监控告警 | [容器化部署记录](docs/05-Docker容器化部署.md) |
 
 ## 目录结构
 
@@ -107,13 +107,13 @@ docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.y
 
 ## 文档导航
 
-从[课程汇报 PPT](docs/第二组-微服务在线评测系统与AI调试助手-课程汇报.pptx)了解整体方案。验证设计时可对照需求、架构和评估报告中的 S1–S9。单机部署按 05 操作，华为云双节点部署按 08 操作。
+从[课程汇报 PPT](docs/第二组-微服务在线评测系统与AI调试助手-课程汇报.pptx)了解整体方案。验证设计时可对照需求、架构和评估报告中的 S1–S9。本地启动命令见上方“快速开始”。文档 05 记录镜像构建与发布，文档 07 展示 IDE 中的源码结构，文档 08 记录华为云双节点部署和判题扩容。
 
 - [01 需求分析](docs/01-需求分析.md)
 - [02 软件体系结构设计](docs/02-软件体系结构设计.md)
 - [03 接口与消息契约](docs/03-接口与消息契约.md)
 - [04 体系结构分析与评估](docs/04-软件体系结构评估报告.md)
-- [05 Docker 容器化部署文档](docs/05-Docker容器化部署.md)
+- [05 Docker 容器化部署](docs/05-Docker容器化部署.md)
 - [06 软件详细设计](docs/06-软件详细设计.md)
-- [07 源码结构文档](docs/07-源码结构.md)
-- [08 云端部署文档](docs/08-华为云双节点部署.md)
+- [07 源码结构与 IDE 截图](docs/07-源码结构.md)
+- [08 华为云双节点部署](docs/08-华为云双节点部署.md)
