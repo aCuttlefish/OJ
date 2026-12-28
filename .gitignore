@@ -63,3 +63,7 @@ redis_data/
 nacos_data/
 prometheus_data/
 grafana_data/
+
+# Local output from the course release recorder
+/deploy/部署记录-*
+/oj-*.tar

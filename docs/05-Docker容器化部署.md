@@ -1,57 +1,33 @@
 # 05 Docker 容器化部署
 
-我们把前端和四个后端服务分别封装成 Docker 镜像，用 Compose 管理启动顺序。部署完成后，我们又选取题库服务，实际走了一遍从源码打包到镜像发布、重新拉取和启动容器的过程。
+我们把 OJ 拆成五个可以单独构建的应用。前端、网关、题库与提交服务、AI 调试助手部署在华为云 ECS-1，判题服务部署在 ECS-2。两台主机使用同一份项目源码，各自在本机构建需要的镜像。
 
-## 1. 分别封装五个应用
+## 1. 打包前端、后端和部署文件
 
-我们为每个应用单独编写 Dockerfile。网关和题库只在构建阶段使用 Go 编译器，运行镜像只保留编译好的程序及必要依赖。判题服务还要编译学生提交的 C++ 代码，因此我们把 `g++` 保留在判题镜像里。
+我们从 [`d3c758d2` 版本](https://github.com/aCuttlefish/OJ/tree/d3c758d2ead995197b43a67e885e399c7384cd46)重新打包，生成 `oj-d3c758d2.tar`。包里有 31 个前端文件、98 个后端文件和 9 个部署文件，包含五份 Dockerfile 和三份 Compose 编排。服务器上的运行配置单独保留，密钥和 `.env` 不随源码分发。
 
-| 镜像 | 封装方式 | 端口 | 云端镜像体积 |
-| --- | --- | ---: | ---: |
-| [frontend](../frontend/Dockerfile) | Node 20 构建前端，Nginx 提供静态页面并转发接口请求 | 80 | 76.0 MB |
-| [gateway-auth](../services/gateway-auth/Dockerfile) | Go 1.22 编译，在 Alpine 中运行网关程序 | 8080 | 45.2 MB |
-| [problem-submission](../services/problem-submission/Dockerfile) | Go 1.22 编译，在 Alpine 中运行题库与提交服务 | 8081 | 39.5 MB |
-| [ai-agent](../services/ai-agent/Dockerfile) | Python 3.11 安装模型客户端等依赖，Uvicorn 独立启动 FastAPI 应用 | 8082 | 237 MB |
-| [judge-worker](../services/judge-worker/Dockerfile) | Python 3.11 加装 `g++` 和 `prlimit`，以普通用户执行判题 | 8083 | 577 MB |
+![在本地终端打包项目，查看归档清单并逐项校验解压结果](部署实拍/22-部署源码打包与校验.png)
 
-## 2. 编排容器并处理数据库启动问题
+**图 1　部署包生成与校验。** 12 月 28 日 20:54，我们将归档解压到空目录，再按文件路径与原源码逐一比对。图末的 `138 OK` 表示全部文件内容一致。整包的 SHA-256 以 `62d80f96b99e` 开头，可用于核对传到两台主机的是否为同一份文件。[打包程序](../deploy/release/pack.py)
 
-我们先用[基础设施编排](../deploy/docker-compose.infra.yml)启动 openGauss、Redis、RabbitMQ 和 Nacos。早期部署时，openGauss 5.0.0 不支持初始化配置中的 `accept_empty_str`，数据库容器反复重启。提交表又需要保留空字符串，直接使用默认兼容模式会把空串转为 `NULL`。
+## 2. 从源码生成五个镜像
 
-我们在[初始化脚本](../deploy/sql/bootstrap_opengauss.sh)中改为创建 PG 兼容的业务库，导入数据时跳过不支持的设置。健康检查使用业务账号查询 `problems` 表，确认题库可读后才启动依赖它的服务。
+第一次上云时，我们把工程放在两台主机的 `/opt/oj-microservices` 目录，在启动编排时用 `--build` 就地构建。下面按实际部署位置列出每个镜像如何生成，以及容器启动后运行的程序。
 
-四个基础组件就绪后，我们合并[应用编排](../deploy/docker-compose.app.yml)，在业务节点启动前端、网关、题库、AI 调试助手和两个监控组件。判题节点运行两个判题副本和一个代理，双机共 **13 个容器**。节点配置与运行截图见 [08 华为云双节点部署](08-华为云双节点部署.md)。
+| 节点 | 镜像与构建文件 | 从源码到容器 |
+| --- | --- | --- |
+| ECS-1 | [frontend](../frontend/Dockerfile) | Node 20 执行 `npm run build`，把生成的 `dist` 复制到 Nginx，提供页面并转发接口请求。 |
+| ECS-1 | [gateway-auth](../services/gateway-auth/Dockerfile) | 用 Go 1.22 编译网关，把可执行文件复制到 Alpine，启动后监听 8080。 |
+| ECS-1 | [problem-submission](../services/problem-submission/Dockerfile) | 单独编译题库与提交服务，在 Alpine 中以普通用户运行，监听 8081。 |
+| ECS-1 | [ai-agent](../services/ai-agent/Dockerfile) | 在 Python 3.11 中安装依赖、复制应用，由 Uvicorn 在 8082 启动调试助手。 |
+| ECS-2 | [judge-worker](../services/judge-worker/Dockerfile) | 安装 Python、`g++` 和 `prlimit`。多个副本使用同一个镜像，分别在容器内监听 8083。 |
 
-## 3. 从源码构建题库服务镜像
+网关和题库在构建阶段就完成了编译，运行镜像里无需保留 Go 编译器。判题服务收到学生提交后还要现场编译 C++ 程序，所以我们将 `g++` 一起装进判题镜像。
 
-12 月 28 日，我们以 `7f7b8b7` 为演示版本，[核对 191 个文件](部署实拍/03-源码版本与工程目录.png)，将后端、前端、部署文件和配置模板打包为 ZIP，完成解压校验。打包过程见[实机演示](第二组-微服务在线评测系统与AI调试助手-实机演示.mp4)的 00:16 至 01:43。
+## 3. 用 Compose 启动服务
 
-为了在无外网的虚拟机中完成构建，我们先在宿主机上用 Go 1.22.12 编译题库服务，记录可执行文件的 SHA-256。稍后从镜像中取出的程序会与这个值进行比较。
+ECS-1 先通过[基础设施编排](../deploy/docker-compose.infra.yml)启动 openGauss、Redis、RabbitMQ 和 Nacos。首次初始化时，openGauss 5.0.0 不支持 `accept_empty_str` 设置，数据库容器反复重启。提交表又需要保留空字符串，我们在[初始化脚本](../deploy/sql/bootstrap_opengauss.sh)中跳过该设置，并创建 PG 兼容的业务库。健康检查使用业务账号查询 `problems` 表，确保题库已经可以读取。
 
-![宿主机编译题库服务并计算程序摘要](部署实拍/04-宿主机编译.png)
+随后我们在 ECS-1 合并[应用编排](../deploy/docker-compose.app.yml)，启动四个应用和监控组件，将本机判题副本数设为 0。ECS-2 使用[判题节点编排](../deploy/docker-compose.judge-node.yml)启动两个判题副本，由同一个 Nginx 代理接收试跑请求。两台主机的启动命令、服务注册和公网访问结果见 [08 华为云双节点部署](08-华为云双节点部署.md)。
 
-我们把程序、Alpine 根文件系统和[离线 Dockerfile](evidence/local-20261228/docker/engine/Dockerfile.offline)放入同一[构建目录](部署实拍/05-镜像构建环境.png)，执行 `docker build`。下图底部的镜像列表显示，8 步构建完成后得到的镜像 ID 为 `9c9c6fa366c0`，体积为 27.9 MB。它与第 1 节云端常规构建使用的基础层和编译环境不同。
-
-![八步构建结束后查看题库服务镜像](部署实拍/06-构建与镜像列表.png)
-
-## 4. 发布镜像并重新拉取
-
-我们执行 `docker push`，将题库镜像发布到虚拟机内的 Docker Registry。下图最后一行是仓库返回的镜像清单摘要，前 12 位为 `f4e3960ab628`。
-
-![本地 Registry 接收镜像并返回清单摘要](部署实拍/07-推送至本地仓库.png)
-
-为确认仓库中的镜像可以取回，我们先用 `docker image rm` 删除本地镜像，再用 `docker pull` 拉取相同标签。下图末尾的 `Built ID` 和 `Pulled ID` 完全一致，推送与拉取时的清单摘要也相同。
-
-![删除本地镜像后重新拉取，比较构建与拉取后的镜像 ID](部署实拍/08-移除并回读镜像.png)
-
-## 5. 启动容器并核对结果
-
-我们用取回的镜像检查运行用户和程序内容。运行用户为 `oj`，容器内程序和宿主机编译产物的 SHA-256 完全相同。随后启动 `oj-check` 容器，`docker inspect` 返回 `true`，容器内的 8081 端口处于 `LISTEN` 状态。
-
-![核对用户身份、程序摘要、容器状态和监听端口](部署实拍/09-验证程序与容器监听.png)
-
-这次隔离实验验证了镜像可以发布、取回并启动，容器没有连接数据库、缓存和消息队列。图中各步骤来自同一轮构建，完整摘要和[终端输出](evidence/local-20261228/docker/evidence/terminal.txt)可与[实验记录](evidence/local-20261228/docker/README.md)对照。
-
-**业务联调另在本地进程环境完成。** 我们检查了[四个服务的健康状态](部署实拍/11-本地四服务健康检查.png)，在 A + B 题中故意提交减法代码。首次判为 WA，AI 调试助手在 Mock 模式下调用[真实沙箱试跑](部署实拍/14-调试助手与沙箱试跑.png)，得到 `-1`，期望值为 `3`。修正为加法后，第二次提交通过全部 5 个测试点。
-
-![同一账号修正前后的两条提交记录](部署实拍/15-修复前后提交记录.png)
+本组的[双节点更新脚本](../deploy/release/README.md)将镜像构建与应用切换分成两步。两台主机都构建成功后，才按原有编排替换应用容器。课程录屏中另行演示的[本地镜像推送与回读](evidence/local-20261228/docker/README.md)在隔离环境中完成，云主机直接使用各自构建的镜像。
