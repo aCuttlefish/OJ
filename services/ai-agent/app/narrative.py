@@ -1,7 +1,7 @@
 """诊断文本生成：Mock 模式结论、LLM 不可用时的规则降级摘要、边界用例挑选。
 
 这里的所有文案都是**确定性**的（不依赖外部大模型），保证 ``LLM_MOCK_MODE=true`` 与
-「LLM 超时降级」两条路径在断网环境下也能输出稳定、可答辩的中文诊断。
+「LLM 超时降级」两条路径在断网环境下也能输出稳定、确定性的中文诊断。
 """
 
 from __future__ import annotations
@@ -136,7 +136,7 @@ def build_mock_analysis(
     *,
     mode: str = "fix",
 ) -> str:
-    """Mock 模式下的完整诊断文本（结构化、确定性，答辩可复现）。"""
+    """Mock 模式下的完整诊断文本（结构化、确定性，便于离线测试复现）。"""
     status = _text(detail.get("status")) or "UNKNOWN"
     title = _text(detail.get("problem_title")) or f"题目 {detail.get('problem_id')}"
     language = _text(detail.get("language")) or "unknown"

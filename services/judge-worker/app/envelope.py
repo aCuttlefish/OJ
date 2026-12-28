@@ -1,4 +1,4 @@
-"""统一 JSON 响应信封与错误码（docs/03-api-contract.md 第 2 节，冻结契约）。"""
+"""统一 JSON 响应信封与错误码（docs/03-api-contract.md 第 2 节）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-# —— 冻结错误码 ——
+# —— 标准错误码 ——
 CODE_OK = 0
 CODE_BAD_REQUEST = 40001
 CODE_UNAUTHORIZED = 40101

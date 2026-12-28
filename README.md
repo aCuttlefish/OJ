@@ -1,79 +1,108 @@
 # OJ Microservices + AI Debug Agent (`oj-microservices`)
 
-北京理工大学《软件体系结构原理与方法》课程小组大作业仓库：基于异构微服务架构（Go + Python）与容器沙箱的在线代码评测（OJ）及 AI Debug Agent 系统。
+基于 Go + Python 异构微服务架构与受限容器沙箱的在线代码评测（Online Judge）及 AI Debug Agent 系统。
 
-## 1. 核心架构与技术栈
+## 核心特性
 
-- **服务拆分（4 个独立微服务 + 极简前端）**：
-  1. `gateway-auth`（Go / Gin，容器端口 `8080`）：API 网关、JWT 鉴权、Nacos 服务发现、Redis 60 秒计数窗口限流、下游熔断降级（gobreaker）、SSE 流式代理。
-  2. `problem-submission`（Go / Gin，容器端口 `8081`）：题库管理、代码提交与防重幂等、OpenGauss 持久化、Redis 热点缓存、RabbitMQ 异步任务投递。
-  3. `ai-agent`（Python 3.11 / FastAPI，容器端口 `8082`）：AI Debug Agent 编排，通过 Function Calling 联动题库服务与判题沙箱服务，SSE 流式输出、Redis 缓存与超时降级。
-  4. `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer，内部端口 `8083`，不绑定宿主机端口）：无状态弹性判题沙箱，支持 `python` / `cpp`，受限资源子进程隔离与超时强杀，支持 `--scale judge-worker=N` 横向扩容。
-  5. `frontend`（Vue 3 + Vite + Nginx，容器端口 `80`；本地默认映射到宿主机 `3000`，华为云设为 `80`）：极简 3 页面（题目列表、提交与状态页、AI Debug 侧边栏）。
-- **基础设施组件**：OpenGauss 5.0.0（`5432`）、Redis 7（`6379`）、RabbitMQ 3.13（`5672`/`15672`）、Nacos 2.3.2（`8848`/`9848`）、Prometheus（`9090`）、Grafana（`3001`）。
+- **异构微服务与服务治理**：网关与核心业务使用 Go（Gin），判题沙箱与 AI 编排使用 Python（FastAPI），通过 Nacos 实现服务注册发现（支持 `static` 直连回退）。
+- **网关限流与熔断**：`gateway-auth` 集成 JWT HS256 无状态鉴权、外部 `/internal/*` 拦截、请求头清洗、Redis Lua ZSET 滑动窗口限流（含本地内存降级）、两阶段熔断器（`TwoStepCircuitBreaker`）及 `MaxIdleConnsPerHost: 100` 连接池，并为 SSE 诊断流配置无缓冲实时代理。
+- **高并发题库与异步提交**：内置 106 道算法题（含 Hot 100），支持服务端分页、难度筛选与关键词检索；Redis 缓存支持随机 TTL 抖动、`__NOT_FOUND__` 空值占位防穿透与 Singleflight 防击穿；提交支持 `Idempotency-Key` 幂等锁、RabbitMQ 异步削峰及 5 分钟超时任务补偿扫描。
+- **弹性受限判题沙箱**：`judge-worker` 支持 Python 3 与 C++17，精确判定 `AC` / `WA` / `TLE` / `MLE` / `RE` / `CE` / `SE`；采用编译/运行期分离的 `prlimit` 资源限制、最小环境变量白名单、`os.wait4` 内存采样与 `os.killpg` 超时强杀；基于 RabbitMQ `prefetch=1` + Manual Ack 实现无状态横向扩容（`--scale judge-worker=N`）。
+- **AI Debug Agent 闭环诊断**：独立 `ai-agent` 微服务支持 `fix`（完整修复）与 `hint`（启发提示）双模式及多轮追问（`history`）；通过 Function Calling 主动调用题库上下文接口（带 `submission_id` 归属校验与 `<untrusted_student_code>` 隔离）和真实沙箱 `dry-run` 接口（受 `AI_MAX_DRY_RUN_CALLS` 限制）；支持 SSE 流式输出、Redis 缓存与 Singleflight、`LLM_MOCK_MODE` 离线模式以及 `50302` 规则降级。
+- **可观测性**：所有微服务统一暴露 `/health` 与 `/metrics`（路由模板化标签防基数爆炸），配合 Prometheus 与 Grafana 监控请求延迟、判题结果分布与 AI Token 用量（`ai_llm_tokens_total`）。
 
-## 2. 四人分工看板
+## 服务与组件一览
 
-| 成员 | Git 分支 | 负责代码目录 | 全局技术与核心交付物 | 个人兜底里程碑 |
+| 组件 | 技术栈 | 容器端口 | 职责说明 | 文档 |
 | :--- | :--- | :--- | :--- | :--- |
-| **陈宏伟**（组长） | `feat/gateway-chw` | `services/gateway-auth/`、`frontend/` | Nacos 服务发现、JWT、限流与熔断降级、需求与架构文档 | PR 合入把关 + 20 分钟答辩 PPT |
-| **彭启诚** | `feat/problem-pqc` | `services/problem-submission/`、`deploy/sql/`、`deploy/docker-compose.infra.yml` | OpenGauss 容器化与建模、Redis 缓存一致性、MQ 投递与幂等 | **VMware 虚拟机组装（密码 `123456`）** |
-| **武瑷恬** | `feat/agent-wat` | `services/ai-agent/` | Function Calling 闭环工具调用、SSE 流式响应、LLM 超时降级 | **15 分钟演示录屏策划与成片** |
-| **刘罡甫** | `feat/judge-lgf` | `services/judge-worker/`、`deploy/docker-compose.app.yml`、`deploy/docker-compose.judge-node.yml`、`deploy/locust/`、`deploy/nginx/` | 判题隔离沙箱、多副本横向扩容、华为云双机+SWR部署、压测评估 | **华为云运维 + 体系结构评估报告** |
+| `gateway-auth` | Go 1.22 / Gin | `8080` | 统一 API 网关、JWT 鉴权、限流、两阶段熔断、SSE 反向代理 | [README](services/gateway-auth/README.md) |
+| `problem-submission` | Go 1.22 / Gin | `8081` | 题库管理、分页/搜索、Redis 缓存、幂等提交、RabbitMQ 投递 | [README](services/problem-submission/README.md) |
+| `ai-agent` | Python 3.11 / FastAPI | `8082` | Function Calling Debug Agent、SSE 流式输出、缓存与降级 | [README](services/ai-agent/README.md) |
+| `judge-worker` | Python 3.11 / FastAPI | `8083`（仅内网） | 无状态弹性判题沙箱与 `dry-run` 试运行接口 | [README](services/judge-worker/README.md) |
+| `frontend` | Vue 3 / Vite / Nginx | `80` | 题库浏览、提交与轮询、AI Debug 诊断侧边栏、管理端建题/导入 | [README](frontend/README.md) |
+| 基础设施 | OpenGauss 5.0 / Redis 7 / RabbitMQ 3.13 / Nacos 2.3.2 / Prometheus / Grafana | `5432` / `6379` / `5672,15672` / `8848,9848` / `9090` / `3001` | 存储、缓存与限流、异步队列、注册中心与监控告警 | [部署指南](docs/05-deployment-guide.md) |
 
-## 3. 快速启动（基础设施底座）
+## 目录结构
 
-```bash
-# 1. 复制环境变量模板并按需修改（勿提交 .env）
-cp .env.example .env
-
-# 2. 启动 OpenGauss、Redis、RabbitMQ、Nacos
-docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
-
-# 3. 确认健康状态（等待约 30~40s，全部为 healthy）
-docker compose -f deploy/docker-compose.infra.yml ps
+```text
+oj-microservices/
+├── services/
+│   ├── gateway-auth/          # Go API 网关与认证服务
+│   ├── problem-submission/    # Go 题库与提交服务
+│   ├── ai-agent/              # Python AI Debug Agent 服务
+│   └── judge-worker/          # Python 弹性判题沙箱服务
+├── frontend/                  # Vue 3 + Vite + Nginx 前端工程
+├── deploy/
+│   ├── docker-compose.infra.yml       # OpenGauss / Redis / RabbitMQ / Nacos
+│   ├── docker-compose.app.yml         # 4 个微服务 + 前端 + Prometheus / Grafana
+│   ├── docker-compose.judge-node.yml  # 独立判题计算节点编排（含 judge-lb）
+│   ├── nginx/judge-lb.conf            # 判题节点内网负载均衡配置
+│   ├── prometheus/                    # 单机与双节点 Prometheus 采集配置
+│   ├── locust/locustfile.py           # 并发压测脚本
+│   └── sql/                           # OpenGauss PG 兼容初始化与授权脚本
+├── docs/                      # 需求、架构、契约、评估、部署与详细设计文档
+└── .env.example               # 环境变量模板
 ```
 
-当所有 4 个微服务开发并打包完成后，启动全栈应用与监控：
+## 快速开始
+
+### 1. 配置环境变量
 
 ```bash
+cp .env.example .env
+```
+
+按需修改 `.env` 中的数据库/队列口令与 `INTERNAL_API_TOKEN`。如需接入真实大模型（DeepSeek 等 OpenAI 兼容接口），填写 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 并设 `LLM_MOCK_MODE=false`；离线调试或压测时设 `LLM_MOCK_MODE=true`。
+
+### 2. 启动基础设施与应用
+
+```bash
+# 第一步：启动 OpenGauss、Redis、RabbitMQ、Nacos（等待约 30~40s 至全部 healthy）
+docker compose -f deploy/docker-compose.infra.yml --env-file .env up -d
+docker compose -f deploy/docker-compose.infra.yml ps
+
+# 第二步：构建并启动 4 个微服务、前端与监控组件
 docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --build
 ```
 
-## 4. 组员使用 AI Harness 并行开发指南
+### 3. 默认访问地址
 
-1. **拉取仓库并切到自己的个人分支**：
-   - 陈宏伟：`git checkout -b feat/gateway-chw`
-   - 彭启诚：`git checkout -b feat/problem-pqc`
-   - 武瑷恬：`git checkout -b feat/agent-wat`
-   - 刘罡甫：`git checkout -b feat/judge-lgf`
-2. **向你的 AI Coding Harness（Claude Code / Cursor / Codex / Antigravity 等）发送的起始指令**：
-   > 请先阅读根目录的 `AGENTS.md`、`docs/03-api-contract.md` 和 `docs/tasks/<你的任务书文件名>.md`。严格遵守目录边界和冻结契约，开始实现我负责的模块，并生成对应的 `Dockerfile`、自动化测试、`SOURCE_STRUCTURE.md` 和 `DEFENSE_QA.md`。
-3. **开发过程中遇到契约变更怎么办**：严禁单方面修改 `docs/03-api-contract.md` 或 `deploy/sql/init_opengauss.sql`。若确需调整字段，在团队群同步确认后提 PR 合并到 `main`，再让全员 `rebase`。
+- 前端入口：`http://localhost:3000`（可通过 `FRONTEND_PORT` 调整，云端部署设为 `80`）
+- 网关健康检查：`http://localhost:8080/health`
+- Nacos 控制台：`http://localhost:8848/nacos`
+- RabbitMQ 控制台：`http://localhost:15672`
+- Prometheus / Grafana：`http://localhost:9090` / `http://localhost:3001`
 
-## 5. 文档索引与课程第 9 页交付物对照
+### 4. 判题节点横向扩容
 
-- [AI Agent 协作规范](AGENTS.md)
-- [01 需求分析文档](docs/01-requirements.md)
-- [02 软件体系结构设计](docs/02-architecture.md)
-- [03 冻结接口与消息契约](docs/03-api-contract.md)
-- [04 软件体系结构分析与评估方案](docs/04-evaluation-plan.md)
-- [05 部署与交付指南（本地 / 华为云 / VMware / 录屏）](docs/05-deployment-guide.md)
-- [06 软件详细设计说明书（数据库 / 模块分层 / 状态机 / 前端设计）](docs/06-detailed-design.md)
-- 个人任务书：[陈宏伟](docs/tasks/task-1-chenhongwei-gateway.md) | [彭启诚](docs/tasks/task-2-pengqicheng-problem.md) | [武瑷恬](docs/tasks/task-3-wuaitian-ai-agent.md) | [刘罡甫](docs/tasks/task-4-liugangfu-judge-deploy.md)
-
-| 课程第 9 页要求提交文档 | 对应仓库素材位置 | 主责成员 |
-| :--- | :--- | :--- |
-| 1. 需求文档 | `docs/01-requirements.md` | 陈宏伟 |
-| 2. 设计文档（架构设计 + 功能/详细设计） | `docs/02-architecture.md`、`docs/03-api-contract.md`、`docs/06-detailed-design.md` | 陈宏伟、彭启诚、武瑷恬 |
-| 3. 体系结构分析与评估报告（第 7 页第 3 项） | `docs/04-evaluation-plan.md` | 刘罡甫、武瑷恬 |
-| 4. 源码结构文档（截图 + 文字说明） | 汇总 `frontend/SOURCE_STRUCTURE.md` 与 4 个 `services/*/SOURCE_STRUCTURE.md` | 全员各自提供 |
-| 5. Docker 部署文档 & 云端部署文档（截图 + 文字说明） | `docs/05-deployment-guide.md`（实际构建、SWR 推送与云端截图） | 刘罡甫、彭启诚 |
-
-## 6. GitHub 首次推送指引（仅建库后执行一次）
+`judge-worker` 不绑定宿主机端口，可直接扩缩容：
 
 ```bash
-git remote add origin <你的GitHub仓库URL>
-git branch -M main
-git push -u origin main
+docker compose -f deploy/docker-compose.infra.yml -f deploy/docker-compose.app.yml --env-file .env up -d --scale judge-worker=3
 ```
+
+## 自动化测试
+
+全仓库共包含 **208** 个后端单元测试用例（Go 服务 56 个、Python 服务 152 个）：
+
+```bash
+# Go 微服务
+cd services/gateway-auth && go test -v ./...
+cd services/problem-submission && go test -v ./...
+
+# Python 微服务（judge-worker 沙箱测试建议在 Linux 或容器内运行）
+cd services/ai-agent && pytest -v
+cd services/judge-worker && pytest -v
+
+# 前端生产构建
+cd frontend && npm install && npm run build
+```
+
+## 文档导航
+
+- [01 需求分析](docs/01-requirements.md)
+- [02 软件体系结构设计](docs/02-architecture.md)
+- [03 接口与消息契约](docs/03-api-contract.md)
+- [04 体系结构分析与评估](docs/04-evaluation-plan.md)
+- [05 部署与运维指南](docs/05-deployment-guide.md)
+- [06 软件详细设计](docs/06-detailed-design.md)

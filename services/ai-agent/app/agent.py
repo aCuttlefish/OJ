@@ -295,7 +295,7 @@ class LLMAgent(BaseAgent):
                             slot["name"] += delta.name
                         if delta.arguments:
                             slot["arguments"] += delta.arguments
-            except Exception as exc:  # 所有 LLM 后端异常都按冻结契约走 50302 降级
+            except Exception as exc:  # 所有 LLM 后端异常均走 50302 降级
                 AI_LLM_REQUEST_DURATION.observe(time.perf_counter() - started)
                 async for ev in self._degrade(f"round {round_index}: {exc}"):
                     yield ev

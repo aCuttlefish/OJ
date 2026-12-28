@@ -1,7 +1,7 @@
 # 06 软件详细设计说明书
 
-> 本文档直接对应课程大作业第 7 页（4）“基于所设计软件体系结构的软件详细设计”与第 9 页（2）“设计文档——功能设计”。  
-> 外部接口 JSON 细节与消息格式以 [03 冻结接口与消息契约](03-api-contract.md) 为准。
+> 本文档说明数据库 E-R 设计、各微服务模块分层、核心执行流程图与前端交互设计。  
+> 外部接口 JSON 细节与消息格式以 [03 接口与消息契约](03-api-contract.md) 为准。
 
 ---
 
@@ -218,7 +218,7 @@ class AgentResult:
 
 #### 2.3.4 核心接口与编排流程
 
-`POST /api/v1/ai/diagnose` 严格保持冻结的执行顺序：
+`POST /api/v1/ai/diagnose` 严格按以下执行顺序处理请求：
 
 | 序号 | 步骤 | 失败时 |
 | :--- | :--- | :--- |
@@ -306,7 +306,7 @@ flowchart TD
 | :--- | :--- |
 | `test_diagnose_mock.py` | Mock 模式两次工具调用、完整 SSE、样例回退与 `expected_output` 省略 |
 | `test_diagnose_validation.py` | 400/401/403/404/500 错误映射、越权不开流且不调沙箱、管理员例外 |
-| `test_cache.py` | 冻结 Key 公式、终态读写、非终态跳过、命中后跳过 LLM |
+| `test_cache.py` | 缓存 Key 公式、终态读写、非终态跳过、命中后跳过 LLM |
 | `test_llm_agent.py` | 多轮 Tool Calling、初始 Prompt 不含代码、最大轮次、流式/非流式降级 |
 | `test_tools.py` | IDOR 锁、语言/代码校验、题目限制沿用、可选期望输出 |
 | `test_health_metrics.py` | `/health` 降级语义、必需指标与路由模板标签 |
@@ -330,7 +330,7 @@ flowchart TD
 
 - 新增工具：在 `tools.py` 的 `TOOL_SCHEMAS` 增加定义，并在 `ToolExecutor.execute` 添加执行分支；编排层和 SSE 协议无需改变。
 - 更换模型供应商：只需修改 `LLM_BASE_URL` 与 `LLM_MODEL`（供应商需兼容 OpenAI Tool Calling）。
-- 流式返回结构化修复代码：当前 `suggested_code` 只出现在非流式响应；若要加入 `done` 事件，必须先由团队修改冻结契约。
+- 流式返回结构化修复代码：当前 `suggested_code` 只出现在非流式响应；若要加入 `done` 事件，需同步升级接口契约与前端解析逻辑。
 
 ### 2.4 `judge-worker`（Python 3.11 / FastAPI + RabbitMQ Consumer）
 

@@ -1,6 +1,6 @@
 """受限判题沙箱执行器。
 
-安全设计（docs/tasks/task-4-liugangfu-judge-deploy.md 2.1）：
+安全隔离设计：
 - 每次判题在 ``/tmp`` 下创建唯一临时目录，``finally`` 彻底清理；
 - 编译（g++ / py_compile）与运行（python / cpp）全部使用**最小环境变量白名单**
   ``{"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": workdir, "TMPDIR": workdir}``，

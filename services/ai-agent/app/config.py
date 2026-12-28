@@ -1,6 +1,6 @@
 """服务配置：全部来自环境变量，与仓库 `.env.example` 严格对齐。
 
-设计约束（见 docs/03-api-contract.md 与 AGENTS.md）：
+设计约束（见 docs/03-api-contract.md）：
 - 进程内部固定监听 ``SERVICE_PORT``（默认 8082），绝不读取 ``AI_AGENT_SERVICE_PORT`` 这类宿主机映射变量。
 - ``DISCOVERY_MODE`` 只支持 ``nacos`` / ``static``。
 - ``NACOS_NAMESPACE`` 若被误填成 ``"public"``，必须规范化为 ``""``（Nacos 2.x 默认命名空间的真实 id 是空串）。
@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-# —— 冻结常量（与 docs/03-api-contract.md 对齐，不通过环境变量改写）——
+# —— 协议常量（与 docs/03-api-contract.md 对齐，不通过环境变量改写）——
 SERVICE_NAME = "ai-agent"
 DEFAULT_SERVICE_PORT = 8082
 
@@ -19,7 +19,7 @@ DEFAULT_SERVICE_PORT = 8082
 AI_CACHE_PREFIX = "oj:ai:cache:"
 AI_CACHE_TTL_SECONDS = 3600
 
-# 跨服务 HTTP 超时（任务书第 3 节：problem 5s / dry-run 20s）
+# 跨服务 HTTP 超时（problem 5s / dry-run 20s）
 PROBLEM_TIMEOUT_SECONDS = 5.0
 JUDGE_TIMEOUT_SECONDS = 20.0
 

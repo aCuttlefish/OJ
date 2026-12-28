@@ -32,7 +32,7 @@ HTTP_REQUEST_DURATION = Histogram(
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
 )
 
-# —— 判题业务指标（任务书要求）——
+# —— 判题业务指标 ——
 JUDGE_TASKS_TOTAL = Counter(
     "oj_judge_tasks_total",
     "Number of sandbox judge tasks by final verdict (MQ judge tasks and dry-run requests)",

@@ -1,6 +1,6 @@
 """RabbitMQ 判题任务消费者（后台守护线程）。
 
-冻结参数（docs/03-api-contract.md 第 7 节）：
+队列声明参数（docs/03-api-contract.md 第 7 节）：
 - Exchange ``oj.judge.exchange``（``direct``, ``durable=True``, ``auto_delete=False``, ``arguments=None``）
 - Queue ``oj.judge.queue``（``durable=True``, ``auto_delete=False``, ``exclusive=False``, ``arguments=None``）
 - RoutingKey ``judge.task``
@@ -145,7 +145,7 @@ class RabbitMQConsumer:
                 break
 
     def _declare(self, channel) -> None:
-        # 冻结参数：禁止额外附加死信参数（否则触发 406 PRECONDITION_FAILED）
+        # 保持与发布端声明参数一致：禁止额外附加死信参数（否则触发 406 PRECONDITION_FAILED）
         channel.exchange_declare(
             exchange=self.settings.rabbitmq_exchange,
             exchange_type="direct",

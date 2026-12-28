@@ -1,6 +1,6 @@
 """AI Agent 工具集（Function Calling Tools）。
 
-两个工具（任务书 2.2 节，冻结）：
+Function Calling 工具集：
 1. ``get_submission_context(submission_id)`` —— 拉取提交上下文；
    **防 Prompt 注入 IDOR 锁**：``int(args["submission_id"]) == req.submission_id``，
    不匹配直接拒绝；并且直接复用前置鉴权阶段已经拉好的上下文字典，不重复请求下游。

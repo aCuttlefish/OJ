@@ -74,7 +74,7 @@ def test_python_wa_stops_at_first_failed_case():
 
 
 def test_python_tle_infinite_loop_1000ms_is_tle_not_re():
-    """任务书硬性要求：time_limit_ms=1000 的死循环必须精准判为 TLE 而非 RE。"""
+    """time_limit_ms=1000 的死循环必须精准判为 TLE 而非 RE。"""
     result = make_sandbox().evaluate(
         "python", "while True:\n    pass\n", [{"input": "", "output": ""}], time_limit_ms=1000
     )

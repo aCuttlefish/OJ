@@ -1,6 +1,6 @@
 """全局异常处理器：保证所有非流式错误都返回契约 JSON 信封（绝不吐 FastAPI 默认 422）。
 
-任务书要求：
+错误处理约束：
 - ``RequestValidationError`` → HTTP 400 + ``code: 40001``
 - ``StarletteHTTPException`` 与通用 ``Exception`` 同样包成信封
 """

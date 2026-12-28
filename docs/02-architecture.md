@@ -1,6 +1,6 @@
 # 02 软件体系结构设计文档
 
-> 本文档对应课程大作业第 7 页（2）“软件体系结构的设计”与第 9 页“设计文档-架构设计”。
+> 本文档说明 `oj-microservices` 的整体架构风格、服务拆分决策、通信拓扑与关键工程兼容性设计。
 
 ---
 
@@ -11,7 +11,7 @@
 1. **为什么必须拆分微服务，而不是单体架构？**
    - **故障与资源隔离**：在线判题需要执行不可信的代码编译与运行，必须把高危、CPU 密集型的 `judge-worker` 与面向用户的 Web API 隔离部署，防止死循环或内存溢出拖垮核心业务。
    - **独立横向扩缩容**：Web 浏览压力大时扩容 `problem-submission`，大量代码集中提交时单独扩容 `judge-worker`（在华为云部署时甚至直接部署在独立的 ECS-2 计算节点上）。
-   - **异构语言协作**：网关与题库业务使用 **Go（Gin）**，兼顾高并发处理与极低容器内存占用（华为云实测镜像体积 `39.5 MB` / `45.2 MB`，非常适合 VMware 虚拟机演示）；判题沙箱与 AI Agent 使用 **Python（FastAPI）**，直接复用系统级进程控制与大模型 Tool Calling 生态。
+   - **异构语言协作**：网关与题库业务使用 **Go（Gin）**，兼顾高并发处理与极低容器内存占用（华为云实测镜像体积 `39.5 MB` / `45.2 MB`，内存与磁盘占用低）；判题沙箱与 AI Agent 使用 **Python（FastAPI）**，直接复用系统级进程控制与大模型 Tool Calling 生态。
 
 2. **关键技术栈清单**
    - **API 网关与服务治理**：Go 1.22、Gin、`httputil.ReverseProxy`、`sony/gobreaker`（熔断器）、Nacos SDK
@@ -153,7 +153,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Internet["公网用户 / 评委老师"] -->|"EIP 按流量计费 (:80)"| ECS1
+    Internet["公网用户"] -->|"EIP 按流量计费 (:80)"| ECS1
 
     subgraph VPC["华为云 VPC 内网 (192.168.0.0/24)"]
         subgraph ECS1["ECS-1 核心节点 (ecs-23cd-0001 · 4C 8G)<br/>FRONTEND_PORT=80, ECS1_REGISTER_IP=192.168.11.39"]
@@ -193,7 +193,7 @@ flowchart LR
    - `opengauss/opengauss:5.0.0` 默认使用 Oracle 兼容模式（`DBCOMPATIBILITY = 'A'`），会把空字符串 `''` 当作 `NULL` 导致 `NOT NULL DEFAULT ''` 列插入报错，因此底座 Compose 通过 `OTHER_PG_CONF`、SQL 顶部及 `zz_grant_permissions.sh` 多重开启 `behavior_compat_options = 'accept_empty_str'`；
    - 容器初始化脚本由超管 `omm` 执行，末尾通过 `zz_grant_permissions.sh` 动态向应用用户授予库、Schema、表及自增序列权限；
    - **Go 驱动选型**：OpenGauss 5.0 原生默认使用自研 `sha256` 认证，且内核基于 PG 9.2（stock `jackc/pgx/v5` 的 Extended Query 与 `pg_type` 探测存在兼容隐患）。首选官方 `database/sql` + `gitcode.com/opengauss/openGauss-connector-go-pq`（或 `github.com/HuaweiCloudDeveloper/gaussdb-go`）；若使用标准 `lib/pq`，须在 `docker-compose.infra.yml` 锁定 `GS_HOST_AUTH_METHOD=md5` 与 `password_encryption_type = 1`；若执意使用 `pgx/v5`，必须强制开启 `pgx.QueryExecModeSimpleProtocol`；
-   - **内存约束**：通过 `OTHER_PG_CONF` 显式限制 `shared_buffers = 256MB`、`max_process_memory = 3GB` 及容器 `mem_limit: 3g`，防止 8GB VMware 虚拟机 OOM。
+   - **内存约束**：通过 `OTHER_PG_CONF` 显式限制 `shared_buffers = 256MB`、`max_process_memory = 3GB` 及容器 `mem_limit: 3g`，防止 8GB 内存环境 OOM。
 2. **Nacos 2.x 默认命名空间映射**：
    - Nacos 控制台界面显示的默认命名空间名称为 `public`，但在底层 API 及 Go/Python SDK 中对应的真实 `namespaceId` 为**空字符串 `""`**，必须将 `NACOS_NAMESPACE` 置空并在代码中把 `"public"` 规范化为 `""`。
 3. **Go 网关代理 SSE 流式输出的缓冲问题**：

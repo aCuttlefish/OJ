@@ -1,17 +1,17 @@
-# 03 冻结接口与消息契约（Frozen API & Message Contract）
+# 03 接口与消息契约（API & Message Contract）
 
-> **警告**：本文件是四个微服务并行开发的唯一事实来源（Single Source of Truth）。未经团队协商并合入 `main`，任何个人或 AI Harness 不得擅自修改字段名、状态枚举、队列名、Redis Key 或端口号。
+> 本文件定义各微服务之间的 REST 接口、SSE 事件流、RabbitMQ 消息体、Redis Key 规范与监控端点。
 
 ---
 
 ## 1. 服务拓扑与通信基准
 
-| 服务名（Nacos 服务名） | 责任人 | 语言 | 容器内部监听端口 (`SERVICE_PORT`) | 对外宿主机映射 | 说明 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `gateway-auth` | 陈宏伟 | Go | `8080` | 是（`${GATEWAY_PORT:-8080}`） | 统一 API 网关与用户认证 |
-| `problem-submission` | 彭启诚 | Go | `8081` | 仅内部/调试 | 题库、提交与数据库服务 |
-| `ai-agent` | 武瑷恬 | Python | `8082` | 仅内部/调试 | AI Debug Agent 与 SSE 编排 |
-| `judge-worker` | 刘罡甫 | Python | `8083` | **禁止直接映射宿主机端口** | 弹性判题沙箱（支持多副本扩容；云端 ECS-2 由 `judge-lb` 代理 `8083`） |
+| 服务名（Nacos 服务名） | 语言 | 容器内部监听端口 (`SERVICE_PORT`) | 对外宿主机映射 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `gateway-auth` | Go | `8080` | 是（`${GATEWAY_PORT:-8080}`） | 统一 API 网关与用户认证 |
+| `problem-submission` | Go | `8081` | 仅内部/调试 | 题库、提交与数据库服务 |
+| `ai-agent` | Python | `8082` | 仅内部/调试 | AI Debug Agent 与 SSE 编排 |
+| `judge-worker` | Python | `8083` | **禁止直接映射宿主机端口** | 弹性判题沙箱（支持多副本扩容；云端 ECS-2 由 `judge-lb` 代理 `8083`） |
 
 - **Docker 网络**：`oj-net`（bridge）
 - **Nacos 配置**：
@@ -88,7 +88,7 @@
 
 ---
 
-## 4. 冻结枚举值
+## 4. 标准枚举值
 
 - **判题状态 `status`**（严格全大写）：
   `PENDING`（等待判题）、`JUDGING`（判题中）、`AC`（通过）、`WA`（答案错误）、`TLE`（超时）、`MLE`（内存超限）、`RE`（运行错误）、`CE`（编译错误）、`SE`（系统内部错误）
@@ -274,7 +274,7 @@
     event: done
     data: {"cached": false, "mock": false, "mode": "fix", "usage": {"prompt_tokens": 640, "completion_tokens": 180, "total_tokens": 820}}
     ```
-  - **LLM 超时/限流降级协议（冻结）**：
+  - **LLM 超时/限流降级协议**：
     - 当 `stream: true` 时：`ai-agent` 先发送至少一条 `event: token` 输出基于 `failed_case`/`error_output` 拼装的规则化诊断摘要，随后发送 `event: error`（`{"code": 50302, "message": "LLM服务超时或限流，已返回基础错因分析", "degraded": true}`）并关闭流。
     - 当 `stream: false` 时：返回 HTTP `200` + `{ "code": 50302, "message": "llm degraded", "data": { "analysis": "...", "suggested_code": "", "tool_trace": [...], "cached": false, "mock": false, "degraded": true, "mode": "fix", "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 } }, "request_id": "..." }`。
     - 若 `ai-agent` 本身宕机未返回响应头，由 `gateway-auth` 熔断器直接返回 HTTP `503` + `{"code": 50301, ...}`。
@@ -362,7 +362,7 @@
      ```
 3. **回写判题状态与结果（供 `judge-worker` 使用）**：
    `PUT /internal/v1/submissions/:id/status`
-   - **部分更新与参数规则（冻结）**：
+   - **部分更新与参数规则**：
      - 仅 `status` 为必填字段，其余所有字段均允许省略或传零值（Go Gin 端**严禁**对数值或字符串结果字段加 `binding:"required"`）；
      - `JUDGING` 状态请求体示例：`{ "status": "JUDGING" }`。服务端仅更新 `status = 'JUDGING'` 与 `updated_at`，**禁止覆盖 `total_cases`、`passed_cases` 等已有字段**，且**禁止写入 Redis 缓存**；
      - `WA`、`TLE`、`RE` 三种失败终态**均必须在首个失败用例处停止并填充 `failed_case`**（1-based `case_index`，超长字段截断至 500 字符；`TLE`/`RE` 时 `actual` 填已捕获 stdout 或 `""`），`AC`/`CE`/`SE` 传 `failed_case: null`；若为 `SE` 且未传/`total_cases == 0`，保留数据库已有 `total_cases`；

@@ -1,4 +1,4 @@
-"""RabbitMQ Consumer 测试：冻结声明参数、prefetch/manual-ack、Ack/Nack 策略（无需真实 broker）。"""
+"""RabbitMQ Consumer 测试：固定声明参数、prefetch/manual-ack、Ack/Nack 策略（无需真实 broker）。"""
 
 from __future__ import annotations
 

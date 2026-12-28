@@ -1,6 +1,6 @@
 """SSE（Server-Sent Events）事件编码工具。
 
-冻结事件集（docs/03-api-contract.md 5.3 节）：
+SSE 事件集（docs/03-api-contract.md 5.3 节）：
     event: tool_call   -> {"tool": "...", "args": {...}}
     event: tool_result -> {"tool": "...", "summary": "..."}
     event: token       -> {"content": "..."}
